@@ -249,138 +249,173 @@ tab_crear, tab_contratista, tab_admin = st.tabs([
 # PESTAÑA 1: CREACIÓN DE REQUERIMIENTO (SUCURSALES)
 # ==============================================================================
 with tab_crear:
-    st.subheader("1. Selecciona el Contratista")
-    contratista_sel = st.selectbox(
-        "Empresa Contratista *",
-        list(CATALOGO_CONTRATISTAS.keys()),
-        help="Al cambiar el contratista, la lista de equipos abajo se actualizará automáticamente."
+    st.subheader("Acceso de Sucursales")
+    pin_sucursal = st.text_input(
+        "Ingresa el PIN de sucursal:",
+        type="password",
+        key="pin_sucursal"
     )
 
-    equipos_disponibles = CATALOGO_CONTRATISTAS[contratista_sel]
-
-    st.subheader("2. Detalle del Requerimiento")
-    with st.form("form_ticket", clear_on_submit=True):
-        c1, c2 = st.columns(2)
-        with c1:
-            sucursal = st.selectbox("Sucursal *", SUCURSALES, index=idx_suc_default)
-            solicitado_por = st.text_input("Nombre del Jefe de Local / Solicitante *")
-            equipo = st.selectbox("Equipo / Ítem que requiere atención *", equipos_disponibles)
-        with c2:
-            zona = st.text_input("Zona afectada *", placeholder="Ej: Sala de ventas, Cocina, Bodega, Acceso...")
-            gravedad = st.selectbox(
-                "Nivel de Gravedad *",
-                ["Correctivo", "Preventivo", "Emergencia"],
-                help="Emergencia: SLA 4 hrs | Correctivo: SLA 48 hrs | Preventivo: SLA 7 días"
-            )
-            foto_prob = st.file_uploader(
-                "Foto del problema (recomendada para que el técnico lleve repuestos)",
-                type=["jpg", "jpeg", "png"]
-            )
-
-        descripcion = st.text_area(
-            "Describe qué ocurrió o qué mantención se necesita *",
-            placeholder="Ej: El equipo dejó de enfriar esta mañana y marca error E4 en pantalla..."
+    # Cambia "1234" por el PIN de 4 dígitos que prefieras entregar a los jefes de local
+    if pin_sucursal == "1234":
+        st.subheader("1. Selecciona el Contratista")
+        contratista_sel = st.selectbox(
+            "Empresa Contratista *",
+            list(CATALOGO_CONTRATISTAS.keys()),
+            help="Al cambiar el contratista, la lista de equipos abajo se actualizará automáticamente."
         )
 
-        enviar = st.form_submit_button("🚀 Crear Requerimiento y Notificar")
+        equipos_disponibles = CATALOGO_CONTRATISTAS[contratista_sel]
 
-        if enviar:
-            if not solicitado_por.strip() or not zona.strip() or not descripcion.strip():
-                st.error("Por favor completa tu nombre, la zona afectada y la descripción del problema.")
-            else:
-                df = cargar_tickets()
-                nuevo_id = f"REQ-{len(df) + 1:04d}"
-                ahora = datetime.now()
-                limite_sla = ahora + timedelta(hours=SLA_HORAS[gravedad])
-                ruta_foto = guardar_foto(foto_prob, f"PROB_{nuevo_id}")
+        st.subheader("2. Detalle del Requerimiento")
+        with st.form("form_ticket", clear_on_submit=True):
+            c1, c2 = st.columns(2)
+            with c1:
+                sucursal = st.selectbox("Sucursal *", SUCURSALES, index=idx_suc_default)
+                solicitado_por = st.text_input("Nombre del Jefe de Local / Solicitante *")
+                equipo = st.selectbox("Equipo / Ítem que requiere atención *", equipos_disponibles)
+            with c2:
+                zona = st.text_input("Zona afectada *", placeholder="Ej: Sala de ventas, Cocina, Bodega, Acceso...")
+                gravedad = st.selectbox(
+                    "Nivel de Gravedad *",
+                    ["Correctivo", "Preventivo", "Emergencia"],
+                    help="Emergencia: SLA 4 hrs | Correctivo: SLA 48 hrs | Preventivo: SLA 7 días"
+                )
+                foto_prob = st.file_uploader(
+                    "Foto del problema (recomendada para que el técnico lleve repuestos)",
+                    type=["jpg", "jpeg", "png"]
+                )
 
-                nuevo_ticket = {
-                    "ID_Ticket": nuevo_id,
-                    "Fecha_Creacion": ahora.strftime("%Y-%m-%d %H:%M:%S"),
-                    "Fecha_Limite_SLA": limite_sla.strftime("%Y-%m-%d %H:%M:%S"),
-                    "Fecha_Resolucion": "",
-                    "Estado": "Abierto",
-                    "Contratista": contratista_sel,
-                    "Sucursal": sucursal,
-                    "Solicitado_Por": solicitado_por.strip(),
-                    "Equipo_Item": equipo,
-                    "Zona_Afectada": zona.strip(),
-                    "Gravedad": gravedad,
-                    "Descripcion_Problema": descripcion.strip(),
-                    "Foto_Problema": ruta_foto,
-                    "Tecnico_Asignado": "",
-                    "Comentarios_Resolucion": "",
-                    "Foto_Solucion": "Sin foto"
-                }
+            descripcion = st.text_area(
+                "Describe qué ocurrió o qué mantención se necesita *",
+                placeholder="Ej: El equipo dejó de enfriar esta mañana y marca error E4 en pantalla..."
+            )
 
-                df = pd.concat([df, pd.DataFrame([nuevo_ticket])], ignore_index=True)
-                guardar_tickets(df)
+            enviar = st.form_submit_button("🚀 Crear Requerimiento y Notificar")
 
-                st.success(f"✅ Requerimiento **{nuevo_id}** creado con éxito. Plazo límite SLA: **{nuevo_ticket['Fecha_Limite_SLA']}**")
-
-                # Enviar triple correo
-                with st.spinner("Enviando notificaciones por correo..."):
-                    res_correos = disparar_triple_correo(nuevo_ticket)
-                
-                errores = [f"{rol}: {err}" for rol, ok, err in res_correos if not ok]
-                if not errores:
-                    st.info("📧 Se enviaron los 3 correos de notificación (Sucursal, Contratista y Usuario Maestro).")
+            if enviar:
+                if not solicitado_por.strip() or not zona.strip() or not descripcion.strip():
+                    st.error("Por favor completa tu nombre, la zona afectada y la descripción del problema.")
                 else:
-                    st.warning("⚠️ Ticket guardado en base de datos, pero no se pudieron enviar los correos: " + " | ".join(set([e.split(": ", 1)[1] for e in errores])))
+                    df = cargar_tickets()
+                    nuevo_id = f"REQ-{len(df) + 1:04d}"
+                    ahora = datetime.now()
+                    limite_sla = ahora + timedelta(hours=SLA_HORAS[gravedad])
+                    ruta_foto = guardar_foto(foto_prob, f"PROB_{nuevo_id}")
+
+                    nuevo_ticket = {
+                        "ID_Ticket": nuevo_id,
+                        "Fecha_Creacion": ahora.strftime("%Y-%m-%d %H:%M:%S"),
+                        "Fecha_Limite_SLA": limite_sla.strftime("%Y-%m-%d %H:%M:%S"),
+                        "Fecha_Resolucion": "",
+                        "Estado": "Abierto",
+                        "Contratista": contratista_sel,
+                        "Sucursal": sucursal,
+                        "Solicitado_Por": solicitado_por.strip(),
+                        "Equipo_Item": equipo,
+                        "Zona_Afectada": zona.strip(),
+                        "Gravedad": gravedad,
+                        "Descripcion_Problema": descripcion.strip(),
+                        "Foto_Problema": ruta_foto,
+                        "Tecnico_Asignado": "",
+                        "Comentarios_Resolucion": "",
+                        "Foto_Solucion": "Sin foto"
+                    }
+
+                    df = pd.concat([df, pd.DataFrame([nuevo_ticket])], ignore_index=True)
+                    guardar_tickets(df)
+
+                    st.success(f"✅ Requerimiento **{nuevo_id}** creado con éxito. Plazo límite SLA: **{nuevo_ticket['Fecha_Limite_SLA']}**")
+
+                    # Enviar triple correo
+                    with st.spinner("Enviando notificaciones por correo..."):
+                        res_correos = disparar_triple_correo(nuevo_ticket)
+
+                    errores = [f"{rol}: {err}" for rol, ok, err in res_correos if not ok]
+                    if not errores:
+                        st.info("📧 Se enviaron los 3 correos de notificación (Sucursal, Contratista y Usuario Maestro).")
+                    else:
+                        st.warning("⚠️ Ticket guardado en base de datos, pero no se pudieron enviar los correos: " + " | ".join(set([e.split(": ", 1)[1] for e in errores])))
+
+    elif pin_sucursal != "":
 
 # ==============================================================================
 # PESTAÑA 2: GESTIÓN DE CONTRATISTAS (ACTUALIZAR / RESOLVER TICKETS)
 # ==============================================================================
 with tab_contratista:
-    st.subheader("Portal de Atención para Contratistas")
-    df = cargar_tickets()
+    st.subheader("Portal Privado de Contratistas")
 
-    if df.empty:
-        st.info("Aún no hay requerimientos registrados.")
-    else:
-        cont_filtro = st.selectbox("Selecciona tu empresa para ver tickets asignados:", list(CATALOGO_CONTRATISTAS.keys()), key="cont_portal")
-        df_pend = df[(df["Contratista"] == cont_filtro) & (df["Estado"].isin(["Abierto", "En proceso / Agendado"]))]
+    # Claves de prueba para el piloto (en producción conviene moverlas a Streamlit Secrets)
+    CLAVES_CONTRATISTAS = {
+        "lean2026": "Lean",
+        "marsol2026": "Marsol",
+        "clima2026": "Clima",
+        "gruman2026": "Gruman",
+        "hidro2026": "Hidro",
+        "pelp2026": "Pelp",
+        "ayez2026": "Ayez"
+    }
 
-        if df_pend.empty:
-            st.success(f"No hay tickets pendientes para {cont_filtro}.")
+    clave_ingresada = st.text_input(
+        "Ingresa tu clave de acceso asignada:",
+        type="password",
+        key="clave_contratista"
+    )
+
+    if clave_ingresada in CLAVES_CONTRATISTAS:
+        cont_filtro = CLAVES_CONTRATISTAS[clave_ingresada]
+        st.success(f"Sesión iniciada como: **{cont_filtro}**")
+
+        df = cargar_tickets()
+
+        if df.empty:
+            st.info("Aún no hay requerimientos registrados.")
         else:
-            st.dataframe(
-                df_pend[["ID_Ticket", "Fecha_Creacion", "Fecha_Limite_SLA", "Estado", "Sucursal", "Equipo_Item", "Zona_Afectada", "Gravedad"]],
-                use_container_width=True, hide_index=True
-            )
+            df_pend = df[(df["Contratista"] == cont_filtro) & (df["Estado"].isin(["Abierto", "En proceso / Agendado"]))]
 
-            ticket_sel = st.selectbox("Selecciona el Ticket a actualizar:", df_pend["ID_Ticket"].tolist())
-            fila = df[df["ID_Ticket"] == ticket_sel].iloc[0]
+            if df_pend.empty:
+                st.success(f"No tienes tickets pendientes por atender, {cont_filtro}.")
+            else:
+                st.dataframe(
+                    df_pend[["ID_Ticket", "Fecha_Creacion", "Fecha_Limite_SLA", "Estado", "Sucursal", "Equipo_Item", "Zona_Afectada", "Gravedad"]],
+                    use_container_width=True, hide_index=True
+                )
 
-            with st.expander("Ver detalle del problema reportado por la sucursal", expanded=True):
-                st.write(f"**Sucursal:** {fila['Sucursal']} | **Zona:** {fila['Zona_Afectada']} | **Equipo:** {fila['Equipo_Item']}")
-                st.write(f"**Descripción:** {fila['Descripcion_Problema']}")
-                if fila["Foto_Problema"] != "Sin foto" and os.path.exists(str(fila["Foto_Problema"])):
-                    st.image(str(fila["Foto_Problema"]), caption="Foto reportada por sucursal", width=350)
+                ticket_sel = st.selectbox("Selecciona el Ticket a actualizar:", df_pend["ID_Ticket"].tolist())
+                fila = df[df["ID_Ticket"] == ticket_sel].iloc[0]
 
-            with st.form("form_actualizar_ticket"):
-                nuevo_estado = st.selectbox("Nuevo Estado", ["En proceso / Agendado", "Resuelto"])
-                tecnico = st.text_input("Nombre del Técnico *", value=str(fila["Tecnico_Asignado"]) if pd.notna(fila["Tecnico_Asignado"]) else "")
-                comentarios = st.text_area("Trabajo realizado / Fecha agendada *", value=str(fila["Comentarios_Resolucion"]) if pd.notna(fila["Comentarios_Resolucion"]) else "")
-                foto_sol = st.file_uploader("Foto de evidencia de solución (obligatoria al marcar Resuelto)", type=["jpg", "jpeg", "png"])
+                with st.expander("Ver detalle del problema reportado por la sucursal", expanded=True):
+                    st.write(f"**Sucursal:** {fila['Sucursal']} | **Zona:** {fila['Zona_Afectada']} | **Equipo:** {fila['Equipo_Item']}")
+                    st.write(f"**Descripción:** {fila['Descripcion_Problema']}")
+                    if fila["Foto_Problema"] != "Sin foto" and os.path.exists(str(fila["Foto_Problema"])):
+                        st.image(str(fila["Foto_Problema"]), caption="Foto reportada por sucursal", width=350)
 
-                guardar_act = st.form_submit_button("💾 Guardar Actualización")
+                with st.form("form_actualizar_ticket"):
+                    nuevo_estado = st.selectbox("Nuevo Estado", ["En proceso / Agendado", "Resuelto"])
+                    tecnico = st.text_input("Nombre del Técnico *", value=str(fila["Tecnico_Asignado"]) if pd.notna(fila["Tecnico_Asignado"]) else "")
+                    comentarios = st.text_area("Trabajo realizado / Fecha agendada *", value=str(fila["Comentarios_Resolucion"]) if pd.notna(fila["Comentarios_Resolucion"]) else "")
+                    foto_sol = st.file_uploader("Foto de evidencia de solución (obligatoria al marcar Resuelto)", type=["jpg", "jpeg", "png"])
 
-                if guardar_act:
-                    if not tecnico.strip() or not comentarios.strip():
-                        st.error("Indica el nombre del técnico y los comentarios del trabajo.")
-                    else:
-                        idx = df.index[df["ID_Ticket"] == ticket_sel][0]
-                        df.at[idx, "Estado"] = nuevo_estado
-                        df.at[idx, "Tecnico_Asignado"] = tecnico.strip()
-                        df.at[idx, "Comentarios_Resolucion"] = comentarios.strip()
-                        if foto_sol is not None:
-                            df.at[idx, "Foto_Solucion"] = guardar_foto(foto_sol, f"SOL_{ticket_sel}")
-                        if nuevo_estado == "Resuelto":
-                            df.at[idx, "Fecha_Resolucion"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        guardar_tickets(df)
-                        st.success(f"Ticket **{ticket_sel}** actualizado a **{nuevo_estado}**.")
-                        st.rerun()
+                    guardar_act = st.form_submit_button("💾 Guardar Actualización")
+
+                    if guardar_act:
+                        if not tecnico.strip() or not comentarios.strip():
+                            st.error("Indica el nombre del técnico y los comentarios del trabajo.")
+                        else:
+                            idx = df.index[df["ID_Ticket"] == ticket_sel][0]
+                            df.at[idx, "Estado"] = nuevo_estado
+                            df.at[idx, "Tecnico_Asignado"] = tecnico.strip()
+                            df.at[idx, "Comentarios_Resolucion"] = comentarios.strip()
+                            if foto_sol is not None:
+                                df.at[idx, "Foto_Solucion"] = guardar_foto(foto_sol, f"SOL_{ticket_sel}")
+                            if nuevo_estado == "Resuelto":
+                                df.at[idx, "Fecha_Resolucion"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                            guardar_tickets(df)
+                            st.success(f"Ticket **{ticket_sel}** actualizado a **{nuevo_estado}**.")
+                            st.rerun()
+
+    elif clave_ingresada != "":
+        st.error("Clave incorrecta. Verifica con el área de Logística y Mantenimiento.")
 
 # ==============================================================================
 # PESTAÑA 3: PANEL DE CONTROL (ADMIN)
