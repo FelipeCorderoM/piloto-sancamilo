@@ -136,7 +136,6 @@ def evaluar_sla(row):
         return "🔴 Atrasado" if ahora > limite else "🟢 En plazo"
 
 def enviar_correo(destinatario, asunto, cuerpo_html, ruta_foto=None):
-    # Lee credenciales desde Streamlit Secrets (para no exponer tu clave en GitHub)
     if "EMAIL_REMITENTE" not in st.secrets or "EMAIL_PASSWORD" not in st.secrets:
         return False, "Falta configurar EMAIL_REMITENTE y EMAIL_PASSWORD en Streamlit Secrets."
 
@@ -165,7 +164,6 @@ def enviar_correo(destinatario, asunto, cuerpo_html, ruta_foto=None):
 
 def disparar_triple_correo(ticket):
     id_t = ticket["ID_Ticket"]
-    # 1. Correo a la Sucursal
     asunto_suc = f"[San Camilo] Requerimiento {id_t} recibido ({ticket['Gravedad']})"
     cuerpo_suc = f"""
     <h3>Tu requerimiento ha sido registrado correctamente</h3>
@@ -180,7 +178,6 @@ def disparar_triple_correo(ticket):
     </ul>
     """
 
-    # 2. Correo al Contratista
     asunto_cont = f"[NUEVO TICKET {id_t}] {ticket['Sucursal']} - {ticket['Gravedad']}"
     cuerpo_cont = f"""
     <h3>Nuevo requerimiento asignado a {ticket['Contratista']}</h3>
@@ -197,7 +194,6 @@ def disparar_triple_correo(ticket):
     <p>Por favor gestionar a la brevedad y actualizar el estado en el portal de contratistas.</p>
     """
 
-    # 3. Correo al Usuario Maestro
     asunto_master = f"[COPIA CONTROL - {id_t}] {ticket['Sucursal']} -> {ticket['Contratista']} ({ticket['Gravedad']})"
     cuerpo_master = f"""
     <h3>Nuevo ticket generado en plataforma San Camilo</h3>
@@ -246,7 +242,7 @@ tab_crear, tab_contratista, tab_admin = st.tabs([
 ])
 
 # ==============================================================================
-# PESTAÑA 1: CREACIÓN DE REQUERIMIENTO (SUCURSALES)
+# PESTAÑA 1: CREACIÓN DE REQUERIMIENTO (SUCURSALES CON PIN)
 # ==============================================================================
 with tab_crear:
     st.subheader("Acceso de Sucursales")
@@ -256,7 +252,6 @@ with tab_crear:
         key="pin_sucursal"
     )
 
-    # Cambia "1234" por el PIN de 4 dígitos que prefieras entregar a los jefes de local
     if pin_sucursal == "1234":
         st.subheader("1. Selecciona el Contratista")
         contratista_sel = st.selectbox(
@@ -327,7 +322,6 @@ with tab_crear:
 
                     st.success(f"✅ Requerimiento **{nuevo_id}** creado con éxito. Plazo límite SLA: **{nuevo_ticket['Fecha_Limite_SLA']}**")
 
-                    # Enviar triple correo
                     with st.spinner("Enviando notificaciones por correo..."):
                         res_correos = disparar_triple_correo(nuevo_ticket)
 
@@ -336,16 +330,16 @@ with tab_crear:
                         st.info("📧 Se enviaron los 3 correos de notificación (Sucursal, Contratista y Usuario Maestro).")
                     else:
                         st.warning("⚠️ Ticket guardado en base de datos, pero no se pudieron enviar los correos: " + " | ".join(set([e.split(": ", 1)[1] for e in errores])))
-   elif pin_sucursal != "":
+
+    elif pin_sucursal != "":
         st.error("PIN incorrecto. Solicítalo al área de Logística y Mantenimiento.")
 
 # ==============================================================================
-# PESTAÑA 2: GESTIÓN DE CONTRATISTAS (ACTUALIZAR / RESOLVER TICKETS)
+# PESTAÑA 2: GESTIÓN DE CONTRATISTAS (ACCESO PRIVADO POR CLAVE)
 # ==============================================================================
 with tab_contratista:
     st.subheader("Portal Privado de Contratistas")
 
-    # Claves de prueba para el piloto (en producción conviene moverlas a Streamlit Secrets)
     CLAVES_CONTRATISTAS = {
         "lean2026": "Lean",
         "marsol2026": "Marsol",
@@ -421,7 +415,7 @@ with tab_contratista:
 # PESTAÑA 3: PANEL DE CONTROL (ADMIN)
 # ==============================================================================
 with tab_admin:
-    clave = st.text_input("Contraseña de Administrador", type="password")
+    clave = st.text_input("Contraseña de Administrador", type="password", key="clave_admin")
 
     if clave == "admin123":
         df = cargar_tickets()
@@ -431,7 +425,6 @@ with tab_admin:
         else:
             df["Estado_SLA"] = df.apply(evaluar_sla, axis=1)
 
-            # --- FILTROS ---
             f1, f2, f3 = st.columns(3)
             f_cont = f1.multiselect("Contratista", list(CATALOGO_CONTRATISTAS.keys()), default=list(CATALOGO_CONTRATISTAS.keys()))
             f_suc = f2.multiselect("Sucursal", SUCURSALES, default=SUCURSALES)
@@ -439,7 +432,6 @@ with tab_admin:
 
             df_f = df[df["Contratista"].isin(f_cont) & df["Sucursal"].isin(f_suc) & df["Estado"].isin(f_est)]
 
-            # --- KPIs SUPERIORES ---
             total = len(df_f)
             activos = len(df_f[df_f["Estado"].isin(["Abierto", "En proceso / Agendado"])])
             atrasados = len(df_f[df_f["Estado_SLA"].isin(["🔴 Atrasado", "Resuelto fuera de plazo"])])
@@ -451,7 +443,6 @@ with tab_admin:
             k3.metric("Tickets Atrasados (SLA)", atrasados)
             k4.metric("% Cumplimiento SLA", f"{en_plazo_pct:.1f}%")
 
-            # --- TABLA DE INDICADORES POR CONTRATISTA ---
             kpi_rows = []
             for c in CATALOGO_CONTRATISTAS.keys():
                 sub = df[df["Contratista"] == c]
@@ -470,7 +461,6 @@ with tab_admin:
                 })
             df_kpi = pd.DataFrame(kpi_rows)
 
-            # --- BOTÓN EXCEL ---
             excel_data = generar_excel(df, df_kpi)
             st.download_button(
                 label="📥 Descargar Base de Datos e Indicadores (.xlsx)",
@@ -481,7 +471,6 @@ with tab_admin:
 
             st.divider()
 
-            # --- CIERRE FINAL DE TICKETS RESUELTOS ---
             resueltos_por_cerrar = df[df["Estado"] == "Resuelto"]
             if not resueltos_por_cerrar.empty:
                 st.markdown("#### ✅ Tickets Resueltos pendientes de Cierre Final")
@@ -500,7 +489,6 @@ with tab_admin:
             st.markdown("#### Base de Datos Completa de Tickets")
             st.dataframe(df_f, use_container_width=True, hide_index=True)
 
-            # --- VISOR COMPARATIVO DE FOTOS ---
             st.markdown("#### Visor de Evidencias Fotográficas")
             t_ver = st.selectbox("Selecciona un ticket para ver sus fotos:", df_f["ID_Ticket"].tolist())
             f_ver = df_f[df_f["ID_Ticket"] == t_ver].iloc[0]
