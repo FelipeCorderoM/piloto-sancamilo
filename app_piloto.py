@@ -102,7 +102,7 @@ COLS_TICKETS = [
 # --- FUNCIONES AUXILIARES ---
 def cargar_tickets():
     if os.path.exists(ARCHIVO_TICKETS):
-        return pd.read_csv(ARCHIVO_TICKETS)
+        return pd.read_csv(ARCHIVO_TICKETS, dtype=str).fillna("")
     return pd.DataFrame(columns=COLS_TICKETS)
 
 def guardar_tickets(df):
