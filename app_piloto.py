@@ -20,33 +20,29 @@ os.makedirs(CARPETA_FOTOS, exist_ok=True)
 
 # --- LISTAS MAESTRAS (ESTANDARIZADAS PARA EVITAR ERRORES EN EXCEL) ---
 CONTRATISTAS = [
-    "Lean",
-    "Marsol",
-    "Clima",
-    "Gruman Hidro",
-    "PElp",
-    "AYez",
+    "Contratista A (Climatización)",
+    "Contratista B (Electricidad)",
+    "Contratista C (Gasfitería / Hidro)",
+    "Contratista D (Equipos / Maquinaria)",
+    "Contratista E (Infraestructura)",
     "Otro"
 ]
 
-# Meta mensual referencial de visitas por contratista para calcular KPI de cumplimiento
 METAS_MENSUALES = {
-    "Lean": 10,
-    "Marsol": 10,
-    "Clima": 8,
-    "Gruman Hidro": 8,
-    "PElp": 6,
-    "AYez": 6,
+    "Contratista A (Climatización)": 10,
+    "Contratista B (Electricidad)": 10,
+    "Contratista C (Gasfitería / Hidro)": 8,
+    "Contratista D (Equipos / Maquinaria)": 8,
+    "Contratista E (Infraestructura)": 6,
     "Otro": 4
 }
 
 SUCURSALES = [
     "Casa Matriz",
-    "Sucursal Providencia",
-    "Sucursal Ñuñoa",
-    "Sucursal Las Condes",
-    "Sucursal Santiago Centro",
-    "Sucursal Maipú"
+    "Sucursal 01 - Providencia",
+    "Sucursal 02 - Ñuñoa",
+    "Sucursal 03 - Las Condes",
+    "Sucursal 04 - Centro"
 ]
 
 # --- FUNCIONES AUXILIARES ---
