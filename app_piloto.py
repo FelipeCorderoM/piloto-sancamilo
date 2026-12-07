@@ -336,7 +336,6 @@ with tab_crear:
                         st.info("📧 Se enviaron los 3 correos de notificación (Sucursal, Contratista y Usuario Maestro).")
                     else:
                         st.warning("⚠️ Ticket guardado en base de datos, pero no se pudieron enviar los correos: " + " | ".join(set([e.split(": ", 1)[1] for e in errores])))
-
    elif pin_sucursal != "":
         st.error("PIN incorrecto. Solicítalo al área de Logística y Mantenimiento.")
 
