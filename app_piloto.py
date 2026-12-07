@@ -337,7 +337,8 @@ with tab_crear:
                     else:
                         st.warning("⚠️ Ticket guardado en base de datos, pero no se pudieron enviar los correos: " + " | ".join(set([e.split(": ", 1)[1] for e in errores])))
 
-    elif pin_sucursal != "":
+   elif pin_sucursal != "":
+        st.error("PIN incorrecto. Solicítalo al área de Logística y Mantenimiento.")
 
 # ==============================================================================
 # PESTAÑA 2: GESTIÓN DE CONTRATISTAS (ACTUALIZAR / RESOLVER TICKETS)
