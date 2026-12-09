@@ -406,8 +406,9 @@ def selector_evidencia_fotografica(titulo, clave_prefijo, nonce):
         return foto
 
     foto = st.file_uploader(
-        "Selecciona una imagen (JPG o PNG, se guarda automáticamente en Google Drive)",
+        "Selecciona una imagen",
         type=["jpg", "jpeg", "png"],
+        label_visibility="collapsed",
         key=f"{clave_prefijo}_file_{nonce}",
     )
     if foto is not None:
