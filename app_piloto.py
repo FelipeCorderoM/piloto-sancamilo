@@ -170,6 +170,7 @@ st.set_page_config(
 )
 
 
+@st.cache_data
 def img_a_base64(ruta):
     if ruta and os.path.exists(ruta):
         with open(ruta, "rb") as f:
@@ -310,17 +311,17 @@ def aplicar_diseno_sancamilo():
                 box-shadow: 0 2px 6px rgba(43, 45, 27, 0.05);
             }}
 
-            /* Formularios */
-            div[data-testid="stForm"] {{
+            /* Tarjetas de formulario interactivo */
+            div[data-testid="stVerticalBlockBorderWrapper"] {{
                 background-color: #FFFFFF;
-                border: 1px solid #E2D9CB;
-                border-radius: 14px;
-                padding: 20px;
+                border: 1px solid #E2D9CB !important;
+                border-radius: 14px !important;
+                padding: 10px 14px;
                 box-shadow: 0 3px 10px rgba(43, 45, 27, 0.05);
             }}
 
             /* Botones y pestañas */
-            button[kind="primaryFormSubmit"], .stButton > button {{
+            .stButton > button {{
                 border-radius: 10px;
                 font-weight: 600;
             }}
@@ -370,8 +371,8 @@ def mostrar_guia_portada():
             </div>
             <div class="sc-step-card">
                 <span class="sc-step-badge">PASO 2</span>
-                <h4>Describe la falla y adjunta foto</h4>
-                <p>Indica el equipo afectado, la zona y el tipo de mantención. Una foto agiliza el diagnóstico técnico.</p>
+                <h4>Describe la falla y saca una foto</h4>
+                <p>Indica el equipo afectado, la zona y el tipo de mantención. Puedes tomar la foto directo con tu celular.</p>
             </div>
             <div class="sc-step-card">
                 <span class="sc-step-badge">PASO 3</span>
@@ -382,6 +383,36 @@ def mostrar_guia_portada():
         """,
         unsafe_allow_html=True,
     )
+
+
+def selector_evidencia_fotografica(titulo, clave_prefijo, nonce):
+    """Permite elegir entre subir imagen desde galería o tomar foto directa con la cámara."""
+    modo = st.radio(
+        titulo,
+        ["📁 Subir desde galería / archivo", "📷 Tomar foto con cámara"],
+        horizontal=True,
+        key=f"{clave_prefijo}_modo_{nonce}",
+    )
+
+    if "cámara" in modo:
+        foto = st.camera_input(
+            "Apunta al equipo y presiona el botón para capturar",
+            key=f"{clave_prefijo}_cam_{nonce}",
+        )
+        st.caption(
+            "💡 En celular puedes alternar a la cámara trasera usando el ícono de giro dentro del visor. "
+            "La primera vez el navegador te pedirá permiso para usar la cámara."
+        )
+        return foto
+
+    foto = st.file_uploader(
+        "Selecciona una imagen (JPG o PNG, se guarda automáticamente en Google Drive)",
+        type=["jpg", "jpeg", "png"],
+        key=f"{clave_prefijo}_file_{nonce}",
+    )
+    if foto is not None:
+        st.image(foto, width=260, caption="Vista previa de la foto seleccionada")
+    return foto
 
 
 # ==============================================================================
@@ -600,6 +631,11 @@ def destinatarios_sucursal_y_admin(nombre_sucursal):
 # 4. INTERFAZ PRINCIPAL
 # ==============================================================================
 
+if "nonce_suc" not in st.session_state:
+    st.session_state["nonce_suc"] = 0
+if "nonce_cont" not in st.session_state:
+    st.session_state["nonce_cont"] = 0
+
 aplicar_diseno_sancamilo()
 
 tab_sucursal, tab_contratista, tab_admin = st.tabs(
@@ -630,6 +666,17 @@ with tab_sucursal:
         if pin_ingresado == SUCURSALES[sucursal_sel]["pin"]:
             st.success(f"Acceso validado: **{sucursal_sel}**")
 
+            # Mostrar confirmación tras crear un ticket
+            flash_suc = st.session_state.pop("flash_suc", None)
+            if flash_suc:
+                st.success(flash_suc["ok"])
+                if flash_suc.get("drive_warn"):
+                    st.warning(flash_suc["drive_warn"])
+                if flash_suc.get("mail_info"):
+                    st.info(flash_suc["mail_info"])
+                if flash_suc.get("mail_warn"):
+                    st.warning(flash_suc["mail_warn"])
+
             with st.expander("ℹ️ Guía rápida: ¿Qué tipo de mantención elegir?"):
                 df_guia = pd.DataFrame(
                     GUIA_MANTENCION,
@@ -637,30 +684,52 @@ with tab_sucursal:
                 )
                 st.dataframe(df_guia, use_container_width=True, hide_index=True)
 
-            with st.form("form_nuevo_ticket", clear_on_submit=True):
+            nonce_s = st.session_state["nonce_suc"]
+            with st.container(border=True):
                 c1, c2 = st.columns(2)
                 with c1:
-                    solicitado_por = st.text_input("Nombre de quien solicita *", placeholder="Ej: Juan Pérez (Encargado)")
-                    equipo = st.selectbox("Equipo / Ítem afectado *", CONTRATISTA["equipos"])
+                    solicitado_por = st.text_input(
+                        "Nombre de quien solicita *",
+                        placeholder="Ej: Juan Pérez (Encargado)",
+                        key=f"suc_nombre_{nonce_s}",
+                    )
+                    equipo = st.selectbox(
+                        "Equipo / Ítem afectado *",
+                        CONTRATISTA["equipos"],
+                        key=f"suc_equipo_{nonce_s}",
+                    )
                 with c2:
-                    zona = st.selectbox("Zona afectada *", ZONAS_AFECTADAS)
+                    zona = st.selectbox(
+                        "Zona afectada *",
+                        ZONAS_AFECTADAS,
+                        key=f"suc_zona_{nonce_s}",
+                    )
                     tipo_mantencion = st.selectbox(
                         "Tipo de mantención *",
                         list(SLA_HORAS.keys()),
                         help="24 hrs: Reactivo Urgente | 48 hrs: Reactivo/Correctivo | 72 hrs: Correctivo Programado | 120 hrs: Preventivo",
+                        key=f"suc_tipo_{nonce_s}",
                     )
 
                 descripcion = st.text_area(
                     "Descripción detallada de la falla *",
                     placeholder="Indica qué ocurre, desde cuándo y cualquier detalle útil para el técnico...",
                     height=110,
-                )
-                foto_problema = st.file_uploader(
-                    "Adjuntar foto del problema (se guarda en Google Drive)",
-                    type=["jpg", "jpeg", "png"],
+                    key=f"suc_desc_{nonce_s}",
                 )
 
-                enviado = st.form_submit_button("📩 Enviar Ticket de Mantención", use_container_width=True)
+                foto_problema = selector_evidencia_fotografica(
+                    "Evidencia fotográfica del problema (opcional)",
+                    clave_prefijo="suc_foto",
+                    nonce=nonce_s,
+                )
+
+                enviado = st.button(
+                    "📩 Enviar Ticket de Mantención",
+                    type="primary",
+                    use_container_width=True,
+                    key=f"suc_btn_{nonce_s}",
+                )
 
                 if enviado:
                     if not solicitado_por.strip() or not descripcion.strip():
@@ -733,15 +802,14 @@ with tab_sucursal:
                                     adjunto_nombre=nombre_foto,
                                 )
 
-                                st.success(
-                                    f"Ticket **{nuevo_id}** registrado correctamente. Plazo SLA: **{nuevo_registro['Fecha_Limite_SLA']}** ({horas_sla} hrs)."
-                                )
-                                if aviso_drive:
-                                    st.warning(f"No se pudo subir la foto a Drive ({aviso_drive}), pero se intentó enviar adjunta al correo.")
-                                if ok_mail:
-                                    st.info("Notificación enviada al contratista, encargado de sucursal, supervisor y administración.")
-                                else:
-                                    st.warning(f"El ticket se guardó en Google Sheets, pero falló el envío de correo: {msg_mail}")
+                                st.session_state["flash_suc"] = {
+                                    "ok": f"Ticket **{nuevo_id}** registrado correctamente. Plazo SLA: **{nuevo_registro['Fecha_Limite_SLA']}** ({horas_sla} hrs).",
+                                    "drive_warn": f"No se pudo subir la foto a Drive ({aviso_drive}), pero se intentó enviar adjunta al correo." if aviso_drive else None,
+                                    "mail_info": "Notificación enviada al contratista, encargado de sucursal, supervisor y administración." if ok_mail else None,
+                                    "mail_warn": f"El ticket se guardó en Google Sheets, pero falló el envío de correo: {msg_mail}" if not ok_mail else None,
+                                }
+                                st.session_state["nonce_suc"] += 1
+                                st.rerun()
                             except Exception as e:
                                 st.error(f"Error al registrar el ticket: {e}")
 
@@ -791,6 +859,12 @@ with tab_contratista:
     if pin_cont:
         if pin_cont == CONTRATISTA["pin"]:
             st.success(f"Sesión iniciada como **{CONTRATISTA['nombre']}**")
+
+            flash_cont = st.session_state.pop("flash_cont", None)
+            if flash_cont:
+                st.success(flash_cont["ok"])
+                if flash_cont.get("drive_warn"):
+                    st.warning(flash_cont["drive_warn"])
 
             try:
                 df_all = cargar_datos()
@@ -844,28 +918,42 @@ with tab_contratista:
                         st.write(f"**Descripción:** {fila_actual['Descripcion_Problema']}")
                         mostrar_foto_drive(fila_actual["Foto_Problema"], "Abrir foto del problema en Drive")
 
-                    with st.form("form_cerrar_ticket"):
+                    nonce_c = st.session_state["nonce_cont"]
+                    with st.container(border=True):
                         col_c1, col_c2 = st.columns(2)
                         with col_c1:
-                            nuevo_estado = st.selectbox("Nuevo Estado", ["En Proceso", "Resuelto"])
+                            nuevo_estado = st.selectbox(
+                                "Nuevo Estado",
+                                ["En Proceso", "Resuelto"],
+                                key=f"cont_est_{id_sel}_{nonce_c}",
+                            )
                         with col_c2:
                             tecnico = st.text_input(
                                 "Técnico asignado *",
                                 value=str(fila_actual["Tecnico_Asignado"]),
                                 placeholder="Nombre del técnico",
+                                key=f"cont_tec_{id_sel}_{nonce_c}",
                             )
 
                         comentarios = st.text_area(
                             "Comentarios de gestión / trabajo realizado *",
                             value=str(fila_actual["Comentarios_Resolucion"]),
                             placeholder="Ej: Se realizó limpieza de filtros, recarga de gas y pruebas de temperatura...",
-                        )
-                        foto_solucion = st.file_uploader(
-                            "Adjuntar foto de evidencia / orden de trabajo",
-                            type=["jpg", "jpeg", "png"],
+                            key=f"cont_com_{id_sel}_{nonce_c}",
                         )
 
-                        btn_upd = st.form_submit_button("💾 Guardar Actualización", use_container_width=True)
+                        foto_solucion = selector_evidencia_fotografica(
+                            "Foto de evidencia / orden de trabajo (opcional)",
+                            clave_prefijo=f"cont_foto_{id_sel}",
+                            nonce=nonce_c,
+                        )
+
+                        btn_upd = st.button(
+                            "💾 Guardar Actualización",
+                            type="primary",
+                            use_container_width=True,
+                            key=f"cont_btn_{id_sel}_{nonce_c}",
+                        )
 
                         if btn_upd:
                             if not tecnico.strip() or not comentarios.strip():
@@ -877,6 +965,7 @@ with tab_contratista:
                                         url_foto_sol = str(fila_actual["Foto_Solucion"])
                                         sol_bytes = None
                                         sol_nombre = None
+                                        err_drive = None
 
                                         if foto_solucion is not None:
                                             sol_bytes = comprimir_imagen(foto_solucion)
@@ -884,8 +973,6 @@ with tab_contratista:
                                             url_subida, err_drive = subir_foto_drive(sol_bytes, sol_nombre)
                                             if url_subida:
                                                 url_foto_sol = url_subida
-                                            else:
-                                                st.warning(f"No se pudo subir la foto a Drive: {err_drive}")
 
                                         actualizar_ticket_sheet(
                                             id_ticket=id_sel,
@@ -922,7 +1009,11 @@ with tab_contratista:
                                                 adjunto_nombre=sol_nombre,
                                             )
 
-                                        st.success(f"Ticket **{id_sel}** actualizado a **{nuevo_estado}**.")
+                                        st.session_state["flash_cont"] = {
+                                            "ok": f"Ticket **{id_sel}** actualizado a **{nuevo_estado}**.",
+                                            "drive_warn": f"No se pudo subir la foto a Drive: {err_drive}" if err_drive else None,
+                                        }
+                                        st.session_state["nonce_cont"] += 1
                                         st.rerun()
                                     except Exception as e:
                                         st.error(f"Error al actualizar el ticket: {e}")
