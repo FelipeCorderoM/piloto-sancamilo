@@ -162,15 +162,14 @@ def aplicar_diseno_sancamilo():
 
     if banner_b64:
         fondo_banner = (
-            f"linear-gradient(95deg, #555936 0%, rgba(85, 89, 54, 0.94) 38%, rgba(62, 66, 38, 0.78) 100%), "
+            f"linear-gradient(95deg, #5A5C3A 0%, rgba(85, 89, 54, 0.94) 38%, rgba(62, 66, 38, 0.80) 100%), "
             f"url('data:image/{banner_mime};base64,{banner_b64}')"
         )
     else:
-        fondo_banner = "linear-gradient(95deg, #555936 0%, #555936 45%, #3E4226 100%)"
+        fondo_banner = "linear-gradient(95deg, #5A5C3A 0%, #525634 48%, #3E4226 100%)"
 
     logo_html = (
-        f'<img src="data:image/{logo_mime};base64,{logo_b64}" '
-        f'style="height:92px; width:auto; border-radius:12px;">'
+        f'<img src="data:image/{logo_mime};base64,{logo_b64}" class="sc-logo">'
         if logo_b64
         else '<div style="font-size:44px;">🥐</div>'
     )
@@ -178,35 +177,107 @@ def aplicar_diseno_sancamilo():
     st.markdown(
         f"""
         <style>
+            /* Limpiar barra superior y márgenes excesivos */
             #MainMenu {{visibility: hidden;}}
             footer {{visibility: hidden;}}
+            [data-testid="stToolbar"] {{visibility: hidden; height: 0%;}}
+            [data-testid="stDecoration"] {{display: none;}}
+            header[data-testid="stHeader"] {{background: transparent; height: 0rem;}}
+            .block-container {{
+                padding-top: 1.4rem !important;
+                padding-bottom: 2.5rem !important;
+                max-width: 1200px;
+            }}
 
+            /* Encabezado corporativo San Camilo */
             .sc-hero {{
                 background-image: {fondo_banner};
                 background-size: cover;
                 background-position: center;
-                padding: 20px 30px;
+                padding: 20px 28px;
                 border-radius: 16px;
                 color: #FAF7F2;
                 display: flex;
                 align-items: center;
+                flex-wrap: wrap;
                 gap: 22px;
-                margin-bottom: 22px;
+                margin-bottom: 20px;
                 border-bottom: 4px solid #F3D5BD;
-                box-shadow: 0 6px 18px rgba(43, 45, 27, 0.16);
+                box-shadow: 0 6px 18px rgba(43, 45, 27, 0.14);
+            }}
+            .sc-logo {{
+                height: 88px;
+                width: auto;
+                border-radius: 14px;
+                border: 2px solid rgba(243, 213, 189, 0.75);
+                box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
             }}
             .sc-hero h1 {{
                 margin: 0;
                 font-size: 1.85rem;
                 color: #F3D5BD !important;
                 line-height: 1.2;
+                letter-spacing: -0.3px;
             }}
             .sc-hero p {{
                 margin: 6px 0 0 0;
                 font-size: 0.96rem;
                 color: #FAF7F2;
+                opacity: 0.95;
             }}
 
+            /* Aviso corporativo (reemplaza el recuadro celeste) */
+            .sc-notice {{
+                background-color: #F1EBE1;
+                border: 1px solid #DFD4C3;
+                border-left: 5px solid #555936;
+                border-radius: 10px;
+                padding: 14px 18px;
+                color: #2B2D1B;
+                font-size: 0.96rem;
+                margin: 10px 0 18px 0;
+            }}
+
+            /* Tarjetas guía de portada (3 pasos) */
+            .sc-steps-grid {{
+                display: grid;
+                grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+                gap: 16px;
+                margin-top: 8px;
+                margin-bottom: 14px;
+            }}
+            .sc-step-card {{
+                background-color: #FFFFFF;
+                border: 1px solid #E5DCCB;
+                border-top: 4px solid #555936;
+                border-radius: 12px;
+                padding: 18px 20px;
+                box-shadow: 0 2px 8px rgba(43, 45, 27, 0.05);
+            }}
+            .sc-step-badge {{
+                display: inline-block;
+                background-color: #F1EBE1;
+                color: #555936;
+                font-weight: 700;
+                font-size: 0.8rem;
+                padding: 3px 10px;
+                border-radius: 20px;
+                margin-bottom: 10px;
+                letter-spacing: 0.3px;
+            }}
+            .sc-step-card h4 {{
+                margin: 0 0 6px 0;
+                font-size: 1.04rem;
+                color: #2B2D1B;
+            }}
+            .sc-step-card p {{
+                margin: 0;
+                font-size: 0.9rem;
+                color: #575844;
+                line-height: 1.45;
+            }}
+
+            /* Tarjetas de KPIs */
             div[data-testid="stMetric"] {{
                 background-color: #FFFFFF;
                 border: 1px solid #E2D9CB;
@@ -216,6 +287,7 @@ def aplicar_diseno_sancamilo():
                 box-shadow: 0 2px 6px rgba(43, 45, 27, 0.05);
             }}
 
+            /* Formularios */
             div[data-testid="stForm"] {{
                 background-color: #FFFFFF;
                 border: 1px solid #E2D9CB;
@@ -224,13 +296,24 @@ def aplicar_diseno_sancamilo():
                 box-shadow: 0 3px 10px rgba(43, 45, 27, 0.05);
             }}
 
+            /* Botones y pestañas */
             button[kind="primaryFormSubmit"], .stButton > button {{
                 border-radius: 10px;
                 font-weight: 600;
             }}
             button[data-baseweb="tab"] {{
                 font-weight: 600;
-                font-size: 1rem;
+                font-size: 0.98rem;
+            }}
+
+            /* Pie corporativo discreto */
+            .sc-footer {{
+                margin-top: 32px;
+                padding-top: 14px;
+                border-top: 1px solid #E5DCCB;
+                text-align: center;
+                color: #7A7B63;
+                font-size: 0.83rem;
             }}
         </style>
 
@@ -239,6 +322,38 @@ def aplicar_diseno_sancamilo():
             <div>
                 <h1>Portal de Mantención · San Camilo</h1>
                 <p>Gestión de Tickets y Control de SLA · Contratista activo: <b>{CONTRATISTA['nombre']}</b></p>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def mostrar_aviso_sancamilo(texto, icono="🔑"):
+    st.markdown(
+        f'<div class="sc-notice">{icono} &nbsp;{texto}</div>',
+        unsafe_allow_html=True,
+    )
+
+
+def mostrar_guia_portada():
+    st.markdown(
+        f"""
+        <div class="sc-steps-grid">
+            <div class="sc-step-card">
+                <span class="sc-step-badge">PASO 1</span>
+                <h4>Selecciona tu local y PIN</h4>
+                <p>Elige tu sucursal en la lista superior e ingresa tu código de acceso para abrir el formulario seguro.</p>
+            </div>
+            <div class="sc-step-card">
+                <span class="sc-step-badge">PASO 2</span>
+                <h4>Describe la falla y adjunta foto</h4>
+                <p>Indica el equipo afectado, la zona y la gravedad del problema. Una foto agiliza el diagnóstico técnico.</p>
+            </div>
+            <div class="sc-step-card">
+                <span class="sc-step-badge">PASO 3</span>
+                <h4>Seguimiento automático de SLA</h4>
+                <p><b>{CONTRATISTA['nombre']}</b>, tu supervisor y logística reciben el ticket al instante y podrás revisar su avance aquí mismo.</p>
             </div>
         </div>
         """,
@@ -602,7 +717,7 @@ with tab_sucursal:
                 df_suc = cargar_datos()
                 df_suc = df_suc[df_suc["Sucursal"] == sucursal_sel]
                 if df_suc.empty:
-                    st.info("Esta sucursal aún no registra tickets.")
+                    mostrar_aviso_sancamilo("Esta sucursal aún no registra tickets.", icono="📋")
                 else:
                     cols_vista = [
                         "ID_Ticket",
@@ -628,7 +743,8 @@ with tab_sucursal:
         else:
             st.error("PIN incorrecto para la sucursal seleccionada.")
     else:
-        st.info("Ingresa el PIN de tu sucursal para habilitar el formulario.")
+        mostrar_aviso_sancamilo("Ingresa el PIN de tu sucursal para habilitar el formulario de mantención y consultar tus tickets.")
+        mostrar_guia_portada()
 
 # ------------------------------------------------------------------------------
 # TAB 2: PORTAL CONTRATISTA (CLIMAGUIVAL)
@@ -672,7 +788,7 @@ with tab_contratista:
                 pendientes = df_cont[df_cont["Estado"] != "Resuelto"]
 
                 if pendientes.empty:
-                    st.info("No hay tickets pendientes por gestionar.")
+                    mostrar_aviso_sancamilo("No hay tickets pendientes por gestionar en este momento.", icono="✅")
                 else:
                     opciones = {
                         f"{row['ID_Ticket']} | {row['Sucursal']} | {row['Equipo_Item']} ({row['Estado']})": row["ID_Ticket"]
@@ -775,7 +891,7 @@ with tab_contratista:
         else:
             st.error("PIN de contratista incorrecto.")
     else:
-        st.info("Ingresa el PIN de CLIMAGUIVAL para gestionar los tickets.")
+        mostrar_aviso_sancamilo(f"Ingresa el PIN de <b>{CONTRATISTA['nombre']}</b> para ver los tickets asignados y registrar avances.")
 
 # ------------------------------------------------------------------------------
 # TAB 3: PANEL DE CONTROL (ADMINISTRACIÓN)
@@ -797,7 +913,7 @@ with tab_admin:
             try:
                 df = cargar_datos()
                 if df.empty:
-                    st.info("Aún no existen tickets registrados en la base de datos.")
+                    mostrar_aviso_sancamilo("Aún no existen tickets registrados en la base de datos.", icono="📊")
                 else:
                     total = len(df)
                     abiertos = int((df["Estado"] == "Abierto").sum())
@@ -857,4 +973,9 @@ with tab_admin:
         else:
             st.error("PIN de administración incorrecto.")
     else:
-        st.info("Ingresa el PIN de administración para ver KPIs y descargar reportes.")
+        mostrar_aviso_sancamilo("Ingresa el PIN de administración para visualizar KPIs de SLA, gráficos y exportar reportes a Excel.")
+
+st.markdown(
+    '<div class="sc-footer">San Camilo · Desde 1884 · Portal de Gestión de Mantención y Logística</div>',
+    unsafe_allow_html=True,
+)
