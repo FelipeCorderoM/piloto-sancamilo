@@ -1,510 +1,860 @@
-import streamlit as st
-import pandas as pd
-import os
+import base64
 import io
+import os
+import re
 import smtplib
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from email import encoders
+from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from email.mime.image import MIMEImage
 
-# --- CONFIGURACIÓN DE PÁGINA ---
+import gspread
+import pandas as pd
+import requests
+import streamlit as st
+from google.oauth2.service_account import Credentials
+from PIL import Image, ImageOps
+
+# ==============================================================================
+# 1. CONFIGURACIÓN DEL PILOTO (EDITA AQUÍ CORREOS, PINS Y SUCURSALES)
+# ==============================================================================
+
+CORREOS_ADMIN = [
+    "practicalog01@sancamilo.com",
+    # "jefe_2@sancamilo.com",
+    # "jefe_3@sancamilo.com",
+]
+
+PIN_ADMIN = "admin2026"
+
+CONTRATISTA = {
+    "nombre": "CLIMAGUIVAL",
+    "pin": "9090",
+    "correo": "felipecorderomorales23@gmail.com",
+    "equipos": [
+        "Aire Acondicionado",
+        "Extracción",
+        "Bachetera",
+        "Otro (Climatización / Extracción)",
+    ],
+}
+
+SUCURSALES = {
+    "Sucursal 11-TTBU": {
+        "pin": "1101",
+        "encargado": "Felipecorderomorales21@gmail.com",
+        "supervisor": "Felipecorderomorales21@gmail.com",
+    },
+    "Sucursal 32-SFBO": {
+        "pin": "3202",
+        "encargado": "Felipecorderomorales21@gmail.com",
+        "supervisor": "Felipecorderomorales21@gmail.com",
+    },
+    "Sucursal 34-METE": {
+        "pin": "3403",
+        "encargado": "Felipecorderomorales21@gmail.com",
+        "supervisor": "Felipecorderomorales21@gmail.com",
+    },
+    "Sucursal 35-MTSP": {
+        "pin": "3504",
+        "encargado": "Felipecorderomorales21@gmail.com",
+        "supervisor": "Felipecorderomorales21@gmail.com",
+    },
+    "Sucursal 56-MTMO": {
+        "pin": "5605",
+        "encargado": "Felipecorderomorales21@gmail.com",
+        "supervisor": "Felipecorderomorales21@gmail.com",
+    },
+    "Sucursal 68-MTIR": {
+        "pin": "6806",
+        "encargado": "Felipecorderomorales21@gmail.com",
+        "supervisor": "Felipecorderomorales21@gmail.com",
+    },
+    "Sucursal 76-MTME": {
+        "pin": "7607",
+        "encargado": "Felipecorderomorales21@gmail.com",
+        "supervisor": "Felipecorderomorales21@gmail.com",
+    },
+    "Sucursal 78-MTCH": {
+        "pin": "7808",
+        "encargado": "Felipecorderomorales21@gmail.com",
+        "supervisor": "Felipecorderomorales21@gmail.com",
+    },
+    "Sucursal 81-MTLB": {
+        "pin": "8109",
+        "encargado": "Felipecorderomorales21@gmail.com",
+        "supervisor": "Felipecorderomorales21@gmail.com",
+    },
+}
+
+ZONAS_AFECTADAS = [
+    "Sala de Ventas",
+    "Cocina / Producción",
+    "Bodega",
+    "Oficina / Trastienda",
+    "Techo / Exterior",
+    "Otra",
+]
+
+SLA_HORAS = {
+    "Crítica (Detiene operación / Riesgo)": 24,
+    "Alta (Afecta fuertemente el servicio)": 48,
+    "Media (Falla parcial / Operativo)": 72,
+    "Baja (Preventivo / Detalle menor)": 120,
+}
+
+COLUMNAS_SHEET = [
+    "ID_Ticket",
+    "Fecha_Creacion",
+    "Fecha_Limite_SLA",
+    "Fecha_Resolucion",
+    "Estado",
+    "Contratista",
+    "Sucursal",
+    "Solicitado_Por",
+    "Equipo_Item",
+    "Zona_Afectada",
+    "Gravedad",
+    "Descripcion_Problema",
+    "Foto_Problema",
+    "Tecnico_Asignado",
+    "Comentarios_Resolucion",
+    "Foto_Solucion",
+]
+
+# ==============================================================================
+# 2. CONFIGURACIÓN DE PÁGINA Y DISEÑO CORPORATIVO SAN CAMILO
+# ==============================================================================
+
+
+def buscar_archivo(base_nombre):
+    for carpeta in ("", "assets/"):
+        for ext in (".png", ".jpg", ".jpeg"):
+            ruta = f"{carpeta}{base_nombre}{ext}"
+            if os.path.exists(ruta):
+                return ruta
+    return None
+
+
+LOGO_PATH = buscar_archivo("logo_sancamilo")
+BANNER_PATH = buscar_archivo("banner_sancamilo")
+
 st.set_page_config(
-    page_title="Creación de Requerimiento - San Camilo",
-    page_icon="🎫",
-    layout="wide"
+    page_title="Gestión de Tickets - San Camilo",
+    page_icon=LOGO_PATH if LOGO_PATH else "🛠️",
+    layout="wide",
 )
 
-# --- ARCHIVOS Y CARPETAS ---
-CARPETA_FOTOS = "evidencias_tickets"
-ARCHIVO_TICKETS = "tickets_sancamilo.csv"
-os.makedirs(CARPETA_FOTOS, exist_ok=True)
 
-# --- CORREOS DE SIMULACIÓN PARA EL PILOTO ---
-EMAIL_SUCURSAL_SIM = "practicalog01@sancamilo.com"
-EMAIL_CONTRATISTA_SIM = "felipecorderomorales23@gmail.com"
-EMAIL_MAESTRO_SIM = "felipe.cordero1@cloud.uautonoma.cl"
+def img_a_base64(ruta):
+    if ruta and os.path.exists(ruta):
+        with open(ruta, "rb") as f:
+            ext = os.path.splitext(ruta)[1].lower().replace(".", "")
+            mime = "jpeg" if ext in ("jpg", "jpeg") else "png"
+            return mime, base64.b64encode(f.read()).decode("utf-8")
+    return None, None
 
-# --- CATÁLOGO INTELIGENTE: CONTRATISTAS -> EQUIPOS / ÍTEMS ---
-CATALOGO_CONTRATISTAS = {
-    "Lean": [
-        "Hornos de panadería",
-        "Batidora / Amasadora",
-        "Laminadora / Sobadora",
-        "Otro equipo de producción"
-    ],
-    "Marsol": [
-        "Freezer / Congelador",
-        "Vitrina refrigerada",
-        "Cámara de frío",
-        "Mesón refrigerado",
-        "Otro equipo de frío"
-    ],
-    "Clima": [
-        "Aire acondicionado",
-        "Cortina de aire",
-        "Extractor / Campana",
-        "Sistema de ventilación",
-        "Otro climatización"
-    ],
-    "Gruman": [
-        "Tablero eléctrico",
-        "Iluminación / Focos",
-        "Enchufes / Cableado",
-        "Grupo electrógeno",
-        "Otro eléctrico"
-    ],
-    "Hidro": [
-        "Bomba de agua",
-        "Cañerías / Filtración",
-        "Desagüe / Alcantarillado",
-        "Calefont / Termo eléctrico",
-        "Otro sanitario"
-    ],
-    "Pelp": [
-        "Estantería / Mobiliario",
-        "Puertas / Cerraduras",
-        "Pisos / Cerámicas",
-        "Infraestructura / Pintura",
-        "Otro infraestructura"
-    ],
-    "Ayez": [
-        "Sistema de alarmas",
-        "Cámaras de seguridad (CCTV)",
-        "Control de acceso",
-        "Otro seguridad / varios"
-    ]
-}
 
-SUCURSALES = [
-    "Casa Matriz",
-    "Sucursal Providencia",
-    "Sucursal Ñuñoa",
-    "Sucursal Las Condes",
-    "Sucursal Santiago Centro",
-    "Sucursal Maipú"
-]
+def aplicar_diseno_sancamilo():
+    logo_mime, logo_b64 = img_a_base64(LOGO_PATH)
+    banner_mime, banner_b64 = img_a_base64(BANNER_PATH)
 
-# --- SLA EN HORAS SEGÚN GRAVEDAD ---
-SLA_HORAS = {
-    "Emergencia": 4,
-    "Correctivo": 48,
-    "Preventivo": 168  # 7 días
-}
-
-COLS_TICKETS = [
-    "ID_Ticket", "Fecha_Creacion", "Fecha_Limite_SLA", "Fecha_Resolucion",
-    "Estado", "Contratista", "Sucursal", "Solicitado_Por",
-    "Equipo_Item", "Zona_Afectada", "Gravedad", "Descripcion_Problema",
-    "Foto_Problema", "Tecnico_Asignado", "Comentarios_Resolucion", "Foto_Solucion"
-]
-
-# --- FUNCIONES AUXILIARES ---
-def cargar_tickets():
-    if os.path.exists(ARCHIVO_TICKETS):
-        return pd.read_csv(ARCHIVO_TICKETS, dtype=str).fillna("")
-    return pd.DataFrame(columns=COLS_TICKETS)
-
-def guardar_tickets(df):
-    df.to_csv(ARCHIVO_TICKETS, index=False)
-
-def guardar_foto(archivo_subido, prefijo):
-    if archivo_subido is None:
-        return "Sin foto"
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    extension = archivo_subido.name.split(".")[-1]
-    nombre = f"{prefijo}_{timestamp}.{extension}"
-    ruta = os.path.join(CARPETA_FOTOS, nombre)
-    with open(ruta, "wb") as f:
-        f.write(archivo_subido.getbuffer())
-    return ruta
-
-def evaluar_sla(row):
-    ahora = datetime.now()
-    try:
-        limite = datetime.strptime(str(row["Fecha_Limite_SLA"]), "%Y-%m-%d %H:%M:%S")
-    except Exception:
-        return "Sin SLA"
-
-    if row["Estado"] in ["Resuelto", "Cerrado"]:
-        try:
-            res = datetime.strptime(str(row["Fecha_Resolucion"]), "%Y-%m-%d %H:%M:%S")
-            return "Cumplido a tiempo" if res <= limite else "Resuelto fuera de plazo"
-        except Exception:
-            return "Cumplido"
+    if banner_b64:
+        fondo_banner = (
+            f"linear-gradient(95deg, #555936 0%, rgba(85, 89, 54, 0.94) 38%, rgba(62, 66, 38, 0.78) 100%), "
+            f"url('data:image/{banner_mime};base64,{banner_b64}')"
+        )
     else:
-        return "🔴 Atrasado" if ahora > limite else "🟢 En plazo"
+        fondo_banner = "linear-gradient(95deg, #555936 0%, #555936 45%, #3E4226 100%)"
 
-def enviar_correo(destinatario, asunto, cuerpo_html, ruta_foto=None):
-    if "EMAIL_REMITENTE" not in st.secrets or "EMAIL_PASSWORD" not in st.secrets:
-        return False, "Falta configurar EMAIL_REMITENTE y EMAIL_PASSWORD en Streamlit Secrets."
+    logo_html = (
+        f'<img src="data:image/{logo_mime};base64,{logo_b64}" '
+        f'style="height:92px; width:auto; border-radius:12px;">'
+        if logo_b64
+        else '<div style="font-size:44px;">🥐</div>'
+    )
 
-    remitente = st.secrets["EMAIL_REMITENTE"]
-    password = st.secrets["EMAIL_PASSWORD"]
+    st.markdown(
+        f"""
+        <style>
+            #MainMenu {{visibility: hidden;}}
+            footer {{visibility: hidden;}}
 
-    msg = MIMEMultipart()
-    msg["From"] = remitente
-    msg["To"] = destinatario
-    msg["Subject"] = asunto
-    msg.attach(MIMEText(cuerpo_html, "html"))
+            .sc-hero {{
+                background-image: {fondo_banner};
+                background-size: cover;
+                background-position: center;
+                padding: 20px 30px;
+                border-radius: 16px;
+                color: #FAF7F2;
+                display: flex;
+                align-items: center;
+                gap: 22px;
+                margin-bottom: 22px;
+                border-bottom: 4px solid #F3D5BD;
+                box-shadow: 0 6px 18px rgba(43, 45, 27, 0.16);
+            }}
+            .sc-hero h1 {{
+                margin: 0;
+                font-size: 1.85rem;
+                color: #F3D5BD !important;
+                line-height: 1.2;
+            }}
+            .sc-hero p {{
+                margin: 6px 0 0 0;
+                font-size: 0.96rem;
+                color: #FAF7F2;
+            }}
 
-    if ruta_foto and ruta_foto != "Sin foto" and os.path.exists(ruta_foto):
-        with open(ruta_foto, "rb") as f:
-            img = MIMEImage(f.read())
-            img.add_header("Content-Disposition", "attachment", filename=os.path.basename(ruta_foto))
-            msg.attach(img)
+            div[data-testid="stMetric"] {{
+                background-color: #FFFFFF;
+                border: 1px solid #E2D9CB;
+                border-left: 5px solid #555936;
+                padding: 14px 18px;
+                border-radius: 12px;
+                box-shadow: 0 2px 6px rgba(43, 45, 27, 0.05);
+            }}
+
+            div[data-testid="stForm"] {{
+                background-color: #FFFFFF;
+                border: 1px solid #E2D9CB;
+                border-radius: 14px;
+                padding: 20px;
+                box-shadow: 0 3px 10px rgba(43, 45, 27, 0.05);
+            }}
+
+            button[kind="primaryFormSubmit"], .stButton > button {{
+                border-radius: 10px;
+                font-weight: 600;
+            }}
+            button[data-baseweb="tab"] {{
+                font-weight: 600;
+                font-size: 1rem;
+            }}
+        </style>
+
+        <div class="sc-hero">
+            {logo_html}
+            <div>
+                <h1>Portal de Mantención · San Camilo</h1>
+                <p>Gestión de Tickets y Control de SLA · Contratista activo: <b>{CONTRATISTA['nombre']}</b></p>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+# ==============================================================================
+# 3. CONEXIÓN A GOOGLE SHEETS, GOOGLE DRIVE Y CORREO
+# ==============================================================================
+
+
+def hora_chile():
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo("America/Santiago"))
+    except Exception:
+        return datetime.now(timezone(timedelta(hours=-3)))
+
+
+@st.cache_resource
+def obtener_hoja_tickets():
+    scopes = [
+        "https://www.googleapis.com/auth/spreadsheets",
+        "https://www.googleapis.com/auth/drive",
+    ]
+    creds_dict = dict(st.secrets["gcp_service_account"])
+    creds = Credentials.from_service_account_info(creds_dict, scopes=scopes)
+    cliente = gspread.authorize(creds)
+    planilla = cliente.open_by_url(st.secrets["SHEET_URL"])
+    return planilla.worksheet("Tickets")
+
+
+@st.cache_data(ttl=20)
+def cargar_datos():
+    ws = obtener_hoja_tickets()
+    registros = ws.get_all_records()
+    if not registros:
+        return pd.DataFrame(columns=COLUMNAS_SHEET)
+    df = pd.DataFrame(registros)
+    for col in COLUMNAS_SHEET:
+        if col not in df.columns:
+            df[col] = ""
+    return df[COLUMNAS_SHEET]
+
+
+def generar_nuevo_id(df):
+    if df.empty or "ID_Ticket" not in df.columns:
+        return "SC-0001"
+    numeros = []
+    for val in df["ID_Ticket"].astype(str):
+        partes = val.split("-")
+        if len(partes) == 2 and partes[1].isdigit():
+            numeros.append(int(partes[1]))
+    siguiente = max(numeros) + 1 if numeros else len(df) + 1
+    return f"SC-{siguiente:04d}"
+
+
+def guardar_nuevo_ticket(fila_dict):
+    ws = obtener_hoja_tickets()
+    fila_ordenada = [str(fila_dict.get(col, "")) for col in COLUMNAS_SHEET]
+    ws.append_row(fila_ordenada, value_input_option="USER_ENTERED")
+    cargar_datos.clear()
+
+
+def actualizar_ticket_sheet(id_ticket, estado, fecha_res, tecnico, comentarios, foto_sol):
+    ws = obtener_hoja_tickets()
+    celda = ws.find(id_ticket, in_column=1)
+    if not celda:
+        raise ValueError(f"No se encontró el ticket {id_ticket} en Google Sheets.")
+    fila = celda.row
+    ws.batch_update(
+        [
+            {"range": f"D{fila}:E{fila}", "values": [[fecha_res, estado]]},
+            {"range": f"N{fila}:P{fila}", "values": [[tecnico, comentarios, foto_sol]]},
+        ],
+        value_input_option="USER_ENTERED",
+    )
+    cargar_datos.clear()
+
+
+def comprimir_imagen(archivo_subido, max_lado=1280, calidad=80):
+    img = Image.open(archivo_subido)
+    img = ImageOps.exif_transpose(img)
+    if img.mode in ("RGBA", "P"):
+        img = img.convert("RGB")
+    img.thumbnail((max_lado, max_lado))
+    salida = io.BytesIO()
+    img.save(salida, format="JPEG", quality=calidad, optimize=True)
+    return salida.getvalue()
+
+
+def subir_foto_drive(imagen_bytes, nombre_archivo):
+    url_script = st.secrets.get("DRIVE_SCRIPT_URL", "")
+    token = st.secrets.get("DRIVE_UPLOAD_TOKEN", "SanCamiloFotos2026")
+    if not url_script:
+        return "", "Falta configurar DRIVE_SCRIPT_URL en Secrets."
 
     try:
+        payload = {
+            "token": token,
+            "filename": nombre_archivo,
+            "mimeType": "image/jpeg",
+            "data": base64.b64encode(imagen_bytes).decode("utf-8"),
+        }
+        resp = requests.post(url_script, json=payload, timeout=30)
+        datos = resp.json()
+        if datos.get("status") == "ok":
+            return datos.get("url", ""), None
+        return "", datos.get("message", "Error desconocido al subir a Drive.")
+    except Exception as e:
+        return "", str(e)
+
+
+def mostrar_foto_drive(url_foto, etiqueta="Ver foto en Google Drive"):
+    url = str(url_foto).strip()
+    if not url.startswith("http"):
+        return
+    match = re.search(r"/d/([a-zA-Z0-9_-]+)", url)
+    if match:
+        file_id = match.group(1)
+        st.image(f"https://drive.google.com/thumbnail?id={file_id}&sz=w1000", width=360)
+    st.link_button(f"🔗 {etiqueta}", url)
+
+
+def construir_html_correo(titulo, subtitulo, filas, detalle_titulo, detalle_texto, link_foto=None):
+    filas_html = "".join(
+        f"""
+        <tr>
+          <td style="padding:8px 12px; border-bottom:1px solid #E2D9CB; font-weight:600; color:#555936; width:36%;">{k}</td>
+          <td style="padding:8px 12px; border-bottom:1px solid #E2D9CB; color:#2B2D1B;">{v}</td>
+        </tr>
+        """
+        for k, v in filas
+    )
+    boton_foto = (
+        f"""
+        <p style="margin-top:18px;">
+          <a href="{link_foto}" style="background:#555936; color:#FAF7F2; padding:10px 18px; text-decoration:none; border-radius:8px; font-weight:600;">
+            Ver fotografía en Google Drive
+          </a>
+        </p>
+        """
+        if link_foto and str(link_foto).startswith("http")
+        else ""
+    )
+
+    return f"""
+    <div style="font-family:Arial,sans-serif; max-width:620px; margin:0 auto; border:1px solid #E2D9CB; border-radius:12px; overflow:hidden; background:#FAF7F2;">
+      <div style="background:#555936; padding:18px 24px; border-bottom:4px solid #F3D5BD;">
+        <h2 style="margin:0; color:#F3D5BD; font-size:20px;">{titulo}</h2>
+        <p style="margin:4px 0 0 0; color:#FAF7F2; font-size:13px;">{subtitulo}</p>
+      </div>
+      <div style="padding:20px 24px; background:#FFFFFF;">
+        <table style="width:100%; border-collapse:collapse; font-size:14px;">
+          {filas_html}
+        </table>
+        <div style="margin-top:16px; padding:12px 14px; background:#FAF7F2; border-left:4px solid #555936; border-radius:6px;">
+          <div style="font-weight:600; color:#555936; margin-bottom:4px;">{detalle_titulo}</div>
+          <div style="color:#2B2D1B; font-size:14px;">{detalle_texto}</div>
+        </div>
+        {boton_foto}
+      </div>
+      <div style="padding:12px 24px; background:#F1EBE1; color:#555936; font-size:12px; text-align:center;">
+        San Camilo · Sistema de Gestión de Tickets de Mantención
+      </div>
+    </div>
+    """
+
+
+def enviar_correo(destinatarios_to, destinatarios_cc, asunto, cuerpo_html, adjunto_bytes=None, adjunto_nombre=None):
+    try:
+        remitente = st.secrets["EMAIL_REMITENTE"]
+        password = st.secrets["EMAIL_PASSWORD"]
+
+        to_limpios = list(dict.fromkeys([c.strip() for c in destinatarios_to if c and c.strip()]))
+        cc_limpios = [
+            c.strip()
+            for c in dict.fromkeys(destinatarios_cc)
+            if c and c.strip() and c.strip() not in to_limpios
+        ]
+        todos = list(dict.fromkeys(to_limpios + cc_limpios))
+
+        if not todos:
+            return False, "No hay destinatarios configurados."
+
+        msg = MIMEMultipart()
+        msg["From"] = f"Tickets San Camilo <{remitente}>"
+        msg["To"] = ", ".join(to_limpios)
+        if cc_limpios:
+            msg["Cc"] = ", ".join(cc_limpios)
+        msg["Subject"] = asunto
+        msg.attach(MIMEText(cuerpo_html, "html"))
+
+        if adjunto_bytes and adjunto_nombre:
+            parte = MIMEBase("application", "octet-stream")
+            parte.set_payload(adjunto_bytes)
+            encoders.encode_base64(parte)
+            parte.add_header("Content-Disposition", f'attachment; filename="{adjunto_nombre}"')
+            msg.attach(parte)
+
         with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
             server.login(remitente, password)
-            server.send_message(msg)
+            server.sendmail(remitente, todos, msg.as_string())
+
         return True, "OK"
     except Exception as e:
         return False, str(e)
 
-def disparar_triple_correo(ticket):
-    id_t = ticket["ID_Ticket"]
-    asunto_suc = f"[San Camilo] Requerimiento {id_t} recibido ({ticket['Gravedad']})"
-    cuerpo_suc = f"""
-    <h3>Tu requerimiento ha sido registrado correctamente</h3>
-    <p>Hola <b>{ticket['Solicitado_Por']}</b>,</p>
-    <p>Confirmamos que tu ticket <b>{id_t}</b> ya fue tomado y derivado al contratista <b>{ticket['Contratista']}</b>.
-    En la brevedad te darán una respuesta o solución.</p>
-    <ul>
-        <li><b>Sucursal:</b> {ticket['Sucursal']}</li>
-        <li><b>Equipo / Ítem:</b> {ticket['Equipo_Item']}</li>
-        <li><b>Zona:</b> {ticket['Zona_Afectada']}</li>
-        <li><b>Gravedad:</b> {ticket['Gravedad']} (Plazo SLA: {ticket['Fecha_Limite_SLA']})</li>
-    </ul>
-    """
 
-    asunto_cont = f"[NUEVO TICKET {id_t}] {ticket['Sucursal']} - {ticket['Gravedad']}"
-    cuerpo_cont = f"""
-    <h3>Nuevo requerimiento asignado a {ticket['Contratista']}</h3>
-    <p>La sucursal <b>{ticket['Sucursal']}</b> ha generado el siguiente requerimiento:</p>
-    <ul>
-        <li><b>ID Ticket:</b> {id_t}</li>
-        <li><b>Gravedad:</b> {ticket['Gravedad']}</li>
-        <li><b>Plazo máximo de atención (SLA):</b> {ticket['Fecha_Limite_SLA']}</li>
-        <li><b>Equipo / Ítem:</b> {ticket['Equipo_Item']}</li>
-        <li><b>Zona afectada:</b> {ticket['Zona_Afectada']}</li>
-        <li><b>Solicitado por:</b> {ticket['Solicitado_Por']}</li>
-        <li><b>Detalle:</b> {ticket['Descripcion_Problema']}</li>
-    </ul>
-    <p>Por favor gestionar a la brevedad y actualizar el estado en el portal de contratistas.</p>
-    """
+def destinatarios_sucursal_y_admin(nombre_sucursal):
+    info = SUCURSALES.get(nombre_sucursal, {})
+    return [
+        info.get("encargado", ""),
+        info.get("supervisor", ""),
+        *CORREOS_ADMIN,
+    ]
 
-    asunto_master = f"[COPIA CONTROL - {id_t}] {ticket['Sucursal']} -> {ticket['Contratista']} ({ticket['Gravedad']})"
-    cuerpo_master = f"""
-    <h3>Nuevo ticket generado en plataforma San Camilo</h3>
-    <ul>
-        <li><b>ID Ticket:</b> {id_t}</li>
-        <li><b>Sucursal:</b> {ticket['Sucursal']} (Solicita: {ticket['Solicitado_Por']})</li>
-        <li><b>Contratista:</b> {ticket['Contratista']}</li>
-        <li><b>Equipo / Zona:</b> {ticket['Equipo_Item']} - {ticket['Zona_Afectada']}</li>
-        <li><b>Gravedad / SLA:</b> {ticket['Gravedad']} (Límite: {ticket['Fecha_Limite_SLA']})</li>
-        <li><b>Detalle:</b> {ticket['Descripcion_Problema']}</li>
-    </ul>
-    """
-
-    resultados = []
-    for rol, dest, asu, body, adj in [
-        ("Sucursal", EMAIL_SUCURSAL_SIM, asunto_suc, cuerpo_suc, None),
-        ("Contratista", EMAIL_CONTRATISTA_SIM, asunto_cont, cuerpo_cont, ticket["Foto_Problema"]),
-        ("Usuario Maestro", EMAIL_MAESTRO_SIM, asunto_master, cuerpo_master, ticket["Foto_Problema"])
-    ]:
-        ok, err = enviar_correo(dest, asu, body, adj)
-        resultados.append((rol, ok, err))
-    return resultados
-
-def generar_excel(df_all, df_kpi):
-    output = io.BytesIO()
-    df_activos = df_all[df_all["Estado"].isin(["Abierto", "En proceso / Agendado"])]
-    df_cerrados = df_all[df_all["Estado"].isin(["Resuelto", "Cerrado"])]
-    with pd.ExcelWriter(output, engine="openpyxl") as writer:
-        df_activos.to_excel(writer, sheet_name="Tickets_Activos", index=False)
-        df_cerrados.to_excel(writer, sheet_name="Historico_Cerrados", index=False)
-        df_kpi.to_excel(writer, sheet_name="Indicadores_KPI", index=False)
-    return output.getvalue()
-
-# --- DETECTAR SUCURSAL DESDE QR ---
-sucursal_qr = st.query_params.get("sucursal", None)
-idx_suc_default = SUCURSALES.index(sucursal_qr) if sucursal_qr in SUCURSALES else 0
-
-# --- TÍTULO PRINCIPAL ---
-st.title("🎫 Creación de Requerimiento - San Camilo")
-st.caption("Sistema piloto de gestión de tickets, control de SLA y seguimiento de contratistas.")
-
-tab_crear, tab_contratista, tab_admin = st.tabs([
-    "📝 Creación de Requerimiento",
-    "👷 Gestión de Contratistas",
-    "📊 Panel de Control (Admin)"
-])
 
 # ==============================================================================
-# PESTAÑA 1: CREACIÓN DE REQUERIMIENTO (SUCURSALES CON PIN)
+# 4. INTERFAZ PRINCIPAL
 # ==============================================================================
-with tab_crear:
-    st.subheader("Acceso de Sucursales")
-    pin_sucursal = st.text_input(
-        "Ingresa el PIN de sucursal:",
-        type="password",
-        key="pin_sucursal"
-    )
 
-    if pin_sucursal == "1234":
-        st.subheader("1. Selecciona el Contratista")
-        contratista_sel = st.selectbox(
-            "Empresa Contratista *",
-            list(CATALOGO_CONTRATISTAS.keys()),
-            help="Al cambiar el contratista, la lista de equipos abajo se actualizará automáticamente."
-        )
+aplicar_diseno_sancamilo()
 
-        equipos_disponibles = CATALOGO_CONTRATISTAS[contratista_sel]
+tab_sucursal, tab_contratista, tab_admin = st.tabs(
+    [
+        "🏪 Sucursales (Crear Ticket)",
+        f"🔧 Portal Contratista ({CONTRATISTA['nombre']})",
+        "📊 Panel de Control (Admin)",
+    ]
+)
 
-        st.subheader("2. Detalle del Requerimiento")
-        with st.form("form_ticket", clear_on_submit=True):
-            c1, c2 = st.columns(2)
-            with c1:
-                sucursal = st.selectbox("Sucursal *", SUCURSALES, index=idx_suc_default)
-                solicitado_por = st.text_input("Nombre del Jefe de Local / Solicitante *")
-                equipo = st.selectbox("Equipo / Ítem que requiere atención *", equipos_disponibles)
-            with c2:
-                zona = st.text_input("Zona afectada *", placeholder="Ej: Sala de ventas, Cocina, Bodega, Acceso...")
-                gravedad = st.selectbox(
-                    "Nivel de Gravedad *",
-                    ["Correctivo", "Preventivo", "Emergencia"],
-                    help="Emergencia: SLA 4 hrs | Correctivo: SLA 48 hrs | Preventivo: SLA 7 días"
+# ------------------------------------------------------------------------------
+# TAB 1: SUCURSALES
+# ------------------------------------------------------------------------------
+with tab_sucursal:
+    st.subheader("Ingreso de Requerimiento de Mantención")
+
+    lista_sucursales = list(SUCURSALES.keys())
+    sucursal_url = st.query_params.get("sucursal", None)
+    idx_inicial = lista_sucursales.index(sucursal_url) if sucursal_url in lista_sucursales else 0
+
+    col_s1, col_s2 = st.columns([2, 1])
+    with col_s1:
+        sucursal_sel = st.selectbox("Selecciona tu Sucursal", lista_sucursales, index=idx_inicial)
+    with col_s2:
+        pin_ingresado = st.text_input("PIN de la Sucursal", type="password", key="pin_suc")
+
+    if pin_ingresado:
+        if pin_ingresado == SUCURSALES[sucursal_sel]["pin"]:
+            st.success(f"Acceso validado: **{sucursal_sel}**")
+
+            with st.form("form_nuevo_ticket", clear_on_submit=True):
+                c1, c2 = st.columns(2)
+                with c1:
+                    solicitado_por = st.text_input("Nombre de quien solicita *", placeholder="Ej: Juan Pérez (Encargado)")
+                    equipo = st.selectbox("Equipo / Ítem afectado *", CONTRATISTA["equipos"])
+                with c2:
+                    zona = st.selectbox("Zona afectada *", ZONAS_AFECTADAS)
+                    gravedad = st.selectbox("Nivel de gravedad *", list(SLA_HORAS.keys()))
+
+                descripcion = st.text_area(
+                    "Descripción detallada de la falla *",
+                    placeholder="Indica qué ocurre, desde cuándo y cualquier detalle útil para el técnico...",
+                    height=110,
                 )
-                foto_prob = st.file_uploader(
-                    "Foto del problema (recomendada para que el técnico lleve repuestos)",
-                    type=["jpg", "jpeg", "png"]
+                foto_problema = st.file_uploader(
+                    "Adjuntar foto del problema (se guarda en Google Drive)",
+                    type=["jpg", "jpeg", "png"],
                 )
 
-            descripcion = st.text_area(
-                "Describe qué ocurrió o qué mantención se necesita *",
-                placeholder="Ej: El equipo dejó de enfriar esta mañana y marca error E4 en pantalla..."
-            )
+                enviado = st.form_submit_button("📩 Enviar Ticket de Mantención", use_container_width=True)
 
-            enviar = st.form_submit_button("🚀 Crear Requerimiento y Notificar")
-
-            if enviar:
-                if not solicitado_por.strip() or not zona.strip() or not descripcion.strip():
-                    st.error("Por favor completa tu nombre, la zona afectada y la descripción del problema.")
-                else:
-                    df = cargar_tickets()
-                    nuevo_id = f"REQ-{len(df) + 1:04d}"
-                    ahora = datetime.now()
-                    limite_sla = ahora + timedelta(hours=SLA_HORAS[gravedad])
-                    ruta_foto = guardar_foto(foto_prob, f"PROB_{nuevo_id}")
-
-                    nuevo_ticket = {
-                        "ID_Ticket": nuevo_id,
-                        "Fecha_Creacion": ahora.strftime("%Y-%m-%d %H:%M:%S"),
-                        "Fecha_Limite_SLA": limite_sla.strftime("%Y-%m-%d %H:%M:%S"),
-                        "Fecha_Resolucion": "",
-                        "Estado": "Abierto",
-                        "Contratista": contratista_sel,
-                        "Sucursal": sucursal,
-                        "Solicitado_Por": solicitado_por.strip(),
-                        "Equipo_Item": equipo,
-                        "Zona_Afectada": zona.strip(),
-                        "Gravedad": gravedad,
-                        "Descripcion_Problema": descripcion.strip(),
-                        "Foto_Problema": ruta_foto,
-                        "Tecnico_Asignado": "",
-                        "Comentarios_Resolucion": "",
-                        "Foto_Solucion": "Sin foto"
-                    }
-
-                    df = pd.concat([df, pd.DataFrame([nuevo_ticket])], ignore_index=True)
-                    guardar_tickets(df)
-
-                    st.success(f"✅ Requerimiento **{nuevo_id}** creado con éxito. Plazo límite SLA: **{nuevo_ticket['Fecha_Limite_SLA']}**")
-
-                    with st.spinner("Enviando notificaciones por correo..."):
-                        res_correos = disparar_triple_correo(nuevo_ticket)
-
-                    errores = [f"{rol}: {err}" for rol, ok, err in res_correos if not ok]
-                    if not errores:
-                        st.info("📧 Se enviaron los 3 correos de notificación (Sucursal, Contratista y Usuario Maestro).")
+                if enviado:
+                    if not solicitado_por.strip() or not descripcion.strip():
+                        st.error("Por favor completa tu nombre y la descripción del problema.")
                     else:
-                        st.warning("⚠️ Ticket guardado en base de datos, pero no se pudieron enviar los correos: " + " | ".join(set([e.split(": ", 1)[1] for e in errores])))
+                        with st.spinner("Subiendo evidencia, registrando en Sheets y enviando correos..."):
+                            try:
+                                df_actual = cargar_datos()
+                                nuevo_id = generar_nuevo_id(df_actual)
+                                ahora = hora_chile()
+                                horas_sla = SLA_HORAS[gravedad]
+                                limite_sla = ahora + timedelta(hours=horas_sla)
 
-    elif pin_sucursal != "":
-        st.error("PIN incorrecto. Solicítalo al área de Logística y Mantenimiento.")
+                                url_foto = ""
+                                foto_bytes = None
+                                nombre_foto = None
+                                aviso_drive = None
 
-# ==============================================================================
-# PESTAÑA 2: GESTIÓN DE CONTRATISTAS (ACCESO PRIVADO POR CLAVE)
-# ==============================================================================
-with tab_contratista:
-    st.subheader("Portal Privado de Contratistas")
+                                if foto_problema is not None:
+                                    foto_bytes = comprimir_imagen(foto_problema)
+                                    nombre_foto = f"{nuevo_id}_problema.jpg"
+                                    url_foto, aviso_drive = subir_foto_drive(foto_bytes, nombre_foto)
 
-    CLAVES_CONTRATISTAS = {
-        "lean2026": "Lean",
-        "marsol2026": "Marsol",
-        "clima2026": "Clima",
-        "gruman2026": "Gruman",
-        "hidro2026": "Hidro",
-        "pelp2026": "Pelp",
-        "ayez2026": "Ayez"
-    }
+                                nuevo_registro = {
+                                    "ID_Ticket": nuevo_id,
+                                    "Fecha_Creacion": ahora.strftime("%Y-%m-%d %H:%M"),
+                                    "Fecha_Limite_SLA": limite_sla.strftime("%Y-%m-%d %H:%M"),
+                                    "Fecha_Resolucion": "",
+                                    "Estado": "Abierto",
+                                    "Contratista": CONTRATISTA["nombre"],
+                                    "Sucursal": sucursal_sel,
+                                    "Solicitado_Por": solicitado_por.strip(),
+                                    "Equipo_Item": equipo,
+                                    "Zona_Afectada": zona,
+                                    "Gravedad": gravedad,
+                                    "Descripcion_Problema": descripcion.strip(),
+                                    "Foto_Problema": url_foto,
+                                    "Tecnico_Asignado": "",
+                                    "Comentarios_Resolucion": "",
+                                    "Foto_Solucion": "",
+                                }
 
-    clave_ingresada = st.text_input(
-        "Ingresa tu clave de acceso asignada:",
-        type="password",
-        key="clave_contratista"
-    )
+                                guardar_nuevo_ticket(nuevo_registro)
 
-    if clave_ingresada in CLAVES_CONTRATISTAS:
-        cont_filtro = CLAVES_CONTRATISTAS[clave_ingresada]
-        st.success(f"Sesión iniciada como: **{cont_filtro}**")
+                                asunto = f"[{nuevo_id}] Nuevo Requerimiento - {sucursal_sel} ({equipo})"
+                                html = construir_html_correo(
+                                    titulo=f"Nuevo Ticket {nuevo_id}",
+                                    subtitulo=f"Asignado a {CONTRATISTA['nombre']} · {sucursal_sel}",
+                                    filas=[
+                                        ("ID Ticket", nuevo_id),
+                                        ("Sucursal", sucursal_sel),
+                                        ("Solicitado por", solicitado_por.strip()),
+                                        ("Equipo / Ítem", equipo),
+                                        ("Zona Afectada", zona),
+                                        ("Gravedad", gravedad),
+                                        ("Fecha Creación", nuevo_registro["Fecha_Creacion"]),
+                                        ("Plazo Máximo (SLA)", f"{nuevo_registro['Fecha_Limite_SLA']} ({horas_sla} hrs)"),
+                                    ],
+                                    detalle_titulo="Descripción del problema",
+                                    detalle_texto=descripcion.strip(),
+                                    link_foto=url_foto,
+                                )
 
-        df = cargar_tickets()
+                                ok_mail, msg_mail = enviar_correo(
+                                    destinatarios_to=[CONTRATISTA["correo"]],
+                                    destinatarios_cc=destinatarios_sucursal_y_admin(sucursal_sel),
+                                    asunto=asunto,
+                                    cuerpo_html=html,
+                                    adjunto_bytes=foto_bytes,
+                                    adjunto_nombre=nombre_foto,
+                                )
 
-        if df.empty:
-            st.info("Aún no hay requerimientos registrados.")
-        else:
-            df_pend = df[(df["Contratista"] == cont_filtro) & (df["Estado"].isin(["Abierto", "En proceso / Agendado"]))]
-
-            if df_pend.empty:
-                st.success(f"No tienes tickets pendientes por atender, {cont_filtro}.")
-            else:
-                st.dataframe(
-                    df_pend[["ID_Ticket", "Fecha_Creacion", "Fecha_Limite_SLA", "Estado", "Sucursal", "Equipo_Item", "Zona_Afectada", "Gravedad"]],
-                    use_container_width=True, hide_index=True
-                )
-
-                ticket_sel = st.selectbox("Selecciona el Ticket a actualizar:", df_pend["ID_Ticket"].tolist())
-                fila = df[df["ID_Ticket"] == ticket_sel].iloc[0]
-
-                with st.expander("Ver detalle del problema reportado por la sucursal", expanded=True):
-                    st.write(f"**Sucursal:** {fila['Sucursal']} | **Zona:** {fila['Zona_Afectada']} | **Equipo:** {fila['Equipo_Item']}")
-                    st.write(f"**Descripción:** {fila['Descripcion_Problema']}")
-                    if fila["Foto_Problema"] != "Sin foto" and os.path.exists(str(fila["Foto_Problema"])):
-                        st.image(str(fila["Foto_Problema"]), caption="Foto reportada por sucursal", width=350)
-
-                with st.form("form_actualizar_ticket"):
-                    nuevo_estado = st.selectbox("Nuevo Estado", ["En proceso / Agendado", "Resuelto"])
-                    tecnico = st.text_input("Nombre del Técnico *", value=str(fila["Tecnico_Asignado"]) if pd.notna(fila["Tecnico_Asignado"]) else "")
-                    comentarios = st.text_area("Trabajo realizado / Fecha agendada *", value=str(fila["Comentarios_Resolucion"]) if pd.notna(fila["Comentarios_Resolucion"]) else "")
-                    foto_sol = st.file_uploader("Foto de evidencia de solución (obligatoria al marcar Resuelto)", type=["jpg", "jpeg", "png"])
-
-                    guardar_act = st.form_submit_button("💾 Guardar Actualización")
-
-                    if guardar_act:
-                        if not tecnico.strip() or not comentarios.strip():
-                            st.error("Indica el nombre del técnico y los comentarios del trabajo.")
-                        else:
-                            idx = df.index[df["ID_Ticket"] == ticket_sel][0]
-                            df.at[idx, "Estado"] = nuevo_estado
-                            df.at[idx, "Tecnico_Asignado"] = tecnico.strip()
-                            df.at[idx, "Comentarios_Resolucion"] = comentarios.strip()
-                            if foto_sol is not None:
-                                df.at[idx, "Foto_Solucion"] = guardar_foto(foto_sol, f"SOL_{ticket_sel}")
-                            if nuevo_estado == "Resuelto":
-                                df.at[idx, "Fecha_Resolucion"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                            guardar_tickets(df)
-                            st.success(f"Ticket **{ticket_sel}** actualizado a **{nuevo_estado}**.")
-                            st.rerun()
-
-    elif clave_ingresada != "":
-        st.error("Clave incorrecta. Verifica con el área de Logística y Mantenimiento.")
-
-# ==============================================================================
-# PESTAÑA 3: PANEL DE CONTROL (ADMIN)
-# ==============================================================================
-with tab_admin:
-    clave = st.text_input("Contraseña de Administrador", type="password", key="clave_admin")
-
-    if clave == "admin123":
-        df = cargar_tickets()
-
-        if df.empty:
-            st.info("No hay tickets registrados todavía. Crea uno en la primera pestaña para ver el panel.")
-        else:
-            df["Estado_SLA"] = df.apply(evaluar_sla, axis=1)
-
-            f1, f2, f3 = st.columns(3)
-            f_cont = f1.multiselect("Contratista", list(CATALOGO_CONTRATISTAS.keys()), default=list(CATALOGO_CONTRATISTAS.keys()))
-            f_suc = f2.multiselect("Sucursal", SUCURSALES, default=SUCURSALES)
-            f_est = f3.multiselect("Estado", ["Abierto", "En proceso / Agendado", "Resuelto", "Cerrado"], default=["Abierto", "En proceso / Agendado", "Resuelto", "Cerrado"])
-
-            df_f = df[df["Contratista"].isin(f_cont) & df["Sucursal"].isin(f_suc) & df["Estado"].isin(f_est)]
-
-            total = len(df_f)
-            activos = len(df_f[df_f["Estado"].isin(["Abierto", "En proceso / Agendado"])])
-            atrasados = len(df_f[df_f["Estado_SLA"].isin(["🔴 Atrasado", "Resuelto fuera de plazo"])])
-            en_plazo_pct = ((total - atrasados) / total * 100) if total > 0 else 100.0
-
-            k1, k2, k3, k4 = st.columns(4)
-            k1.metric("Total Requerimientos", total)
-            k2.metric("Tickets Activos", activos)
-            k3.metric("Tickets Atrasados (SLA)", atrasados)
-            k4.metric("% Cumplimiento SLA", f"{en_plazo_pct:.1f}%")
-
-            kpi_rows = []
-            for c in CATALOGO_CONTRATISTAS.keys():
-                sub = df[df["Contratista"] == c]
-                tot_c = len(sub)
-                ab_c = len(sub[sub["Estado"].isin(["Abierto", "En proceso / Agendado"])])
-                res_c = len(sub[sub["Estado"].isin(["Resuelto", "Cerrado"])])
-                atr_c = len(sub[sub["Estado_SLA"].isin(["🔴 Atrasado", "Resuelto fuera de plazo"])])
-                cumpl_c = round(((tot_c - atr_c) / tot_c) * 100, 1) if tot_c > 0 else 100.0
-                kpi_rows.append({
-                    "Contratista": c,
-                    "Total_Tickets": tot_c,
-                    "Activos": ab_c,
-                    "Resueltos_Cerrados": res_c,
-                    "Atrasados_SLA": atr_c,
-                    "Cumplimiento_SLA_%": cumpl_c
-                })
-            df_kpi = pd.DataFrame(kpi_rows)
-
-            excel_data = generar_excel(df, df_kpi)
-            st.download_button(
-                label="📥 Descargar Base de Datos e Indicadores (.xlsx)",
-                data=excel_data,
-                file_name=f"Gestion_Tickets_SanCamilo_{datetime.now().strftime('%Y%m%d')}.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            )
+                                st.success(
+                                    f"Ticket **{nuevo_id}** registrado correctamente. Plazo SLA: **{nuevo_registro['Fecha_Limite_SLA']}**."
+                                )
+                                if aviso_drive:
+                                    st.warning(f"No se pudo subir la foto a Drive ({aviso_drive}), pero se intentó enviar adjunta al correo.")
+                                if ok_mail:
+                                    st.info("Notificación enviada al contratista, encargado de sucursal, supervisor y administración.")
+                                else:
+                                    st.warning(f"El ticket se guardó en Google Sheets, pero falló el envío de correo: {msg_mail}")
+                            except Exception as e:
+                                st.error(f"Error al registrar el ticket: {e}")
 
             st.divider()
+            st.markdown(f"#### 📋 Estado de tickets de {sucursal_sel}")
+            try:
+                df_suc = cargar_datos()
+                df_suc = df_suc[df_suc["Sucursal"] == sucursal_sel]
+                if df_suc.empty:
+                    st.info("Esta sucursal aún no registra tickets.")
+                else:
+                    cols_vista = [
+                        "ID_Ticket",
+                        "Fecha_Creacion",
+                        "Estado",
+                        "Equipo_Item",
+                        "Gravedad",
+                        "Fecha_Limite_SLA",
+                        "Tecnico_Asignado",
+                        "Comentarios_Resolucion",
+                        "Foto_Solucion",
+                    ]
+                    st.dataframe(
+                        df_suc[cols_vista].iloc[::-1],
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config={
+                            "Foto_Solucion": st.column_config.LinkColumn("Foto Solución", display_text="Ver foto")
+                        },
+                    )
+            except Exception as e:
+                st.error(f"No se pudo cargar el historial desde Google Sheets: {e}")
+        else:
+            st.error("PIN incorrecto para la sucursal seleccionada.")
+    else:
+        st.info("Ingresa el PIN de tu sucursal para habilitar el formulario.")
 
-            resueltos_por_cerrar = df[df["Estado"] == "Resuelto"]
-            if not resueltos_por_cerrar.empty:
-                st.markdown("#### ✅ Tickets Resueltos pendientes de Cierre Final")
-                c_sel, c_btn = st.columns([3, 1])
-                t_cerrar = c_sel.selectbox("Seleccionar ticket para dar conformidad y cerrar:", resueltos_por_cerrar["ID_Ticket"].tolist())
-                if c_btn.button("Cerrar Ticket"):
-                    idx = df.index[df["ID_Ticket"] == t_cerrar][0]
-                    df.at[idx, "Estado"] = "Cerrado"
-                    guardar_tickets(df)
-                    st.success(f"Ticket {t_cerrar} cerrado definitivamente.")
+# ------------------------------------------------------------------------------
+# TAB 2: PORTAL CONTRATISTA (CLIMAGUIVAL)
+# ------------------------------------------------------------------------------
+with tab_contratista:
+    st.subheader(f"Gestión de Órdenes - {CONTRATISTA['nombre']}")
+    pin_cont = st.text_input(f"PIN de acceso ({CONTRATISTA['nombre']})", type="password", key="pin_cont")
+
+    if pin_cont:
+        if pin_cont == CONTRATISTA["pin"]:
+            st.success(f"Sesión iniciada como **{CONTRATISTA['nombre']}**")
+
+            try:
+                df_all = cargar_datos()
+                df_cont = df_all[df_all["Contratista"] == CONTRATISTA["nombre"]].copy()
+
+                m1, m2, m3 = st.columns(3)
+                m1.metric("Tickets Abiertos", int((df_cont["Estado"] == "Abierto").sum()))
+                m2.metric("En Proceso", int((df_cont["Estado"] == "En Proceso").sum()))
+                m3.metric("Resueltos", int((df_cont["Estado"] == "Resuelto").sum()))
+
+                filtro_est = st.multiselect(
+                    "Filtrar por estado",
+                    ["Abierto", "En Proceso", "Resuelto"],
+                    default=["Abierto", "En Proceso"],
+                )
+                df_filtrado = df_cont[df_cont["Estado"].isin(filtro_est)] if filtro_est else df_cont
+
+                st.dataframe(
+                    df_filtrado.iloc[::-1],
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={
+                        "Foto_Problema": st.column_config.LinkColumn("Foto Problema", display_text="Ver foto"),
+                        "Foto_Solucion": st.column_config.LinkColumn("Foto Solución", display_text="Ver foto"),
+                    },
+                )
+
+                st.divider()
+                st.markdown("#### ✅ Actualizar o Cerrar un Ticket")
+                pendientes = df_cont[df_cont["Estado"] != "Resuelto"]
+
+                if pendientes.empty:
+                    st.info("No hay tickets pendientes por gestionar.")
+                else:
+                    opciones = {
+                        f"{row['ID_Ticket']} | {row['Sucursal']} | {row['Equipo_Item']} ({row['Estado']})": row["ID_Ticket"]
+                        for _, row in pendientes.iterrows()
+                    }
+                    sel_label = st.selectbox("Selecciona el ticket a actualizar", list(opciones.keys()))
+                    id_sel = opciones[sel_label]
+                    fila_actual = pendientes[pendientes["ID_Ticket"] == id_sel].iloc[0]
+
+                    with st.expander("Ver detalle completo del problema y fotografía", expanded=True):
+                        st.write(f"**Sucursal:** {fila_actual['Sucursal']} | **Solicitado por:** {fila_actual['Solicitado_Por']}")
+                        st.write(f"**Equipo:** {fila_actual['Equipo_Item']} | **Zona:** {fila_actual['Zona_Afectada']} | **Gravedad:** {fila_actual['Gravedad']}")
+                        st.write(f"**Plazo SLA:** {fila_actual['Fecha_Limite_SLA']}")
+                        st.write(f"**Descripción:** {fila_actual['Descripcion_Problema']}")
+                        mostrar_foto_drive(fila_actual["Foto_Problema"], "Abrir foto del problema en Drive")
+
+                    with st.form("form_cerrar_ticket"):
+                        col_c1, col_c2 = st.columns(2)
+                        with col_c1:
+                            nuevo_estado = st.selectbox("Nuevo Estado", ["En Proceso", "Resuelto"])
+                        with col_c2:
+                            tecnico = st.text_input(
+                                "Técnico asignado *",
+                                value=str(fila_actual["Tecnico_Asignado"]),
+                                placeholder="Nombre del técnico",
+                            )
+
+                        comentarios = st.text_area(
+                            "Comentarios de gestión / trabajo realizado *",
+                            value=str(fila_actual["Comentarios_Resolucion"]),
+                            placeholder="Ej: Se realizó limpieza de filtros, recarga de gas y pruebas de temperatura...",
+                        )
+                        foto_solucion = st.file_uploader(
+                            "Adjuntar foto de evidencia / orden de trabajo",
+                            type=["jpg", "jpeg", "png"],
+                        )
+
+                        btn_upd = st.form_submit_button("💾 Guardar Actualización", use_container_width=True)
+
+                        if btn_upd:
+                            if not tecnico.strip() or not comentarios.strip():
+                                st.error("Debes ingresar el nombre del técnico y los comentarios.")
+                            else:
+                                with st.spinner("Guardando evidencia y actualizando Google Sheets..."):
+                                    try:
+                                        fecha_res = hora_chile().strftime("%Y-%m-%d %H:%M") if nuevo_estado == "Resuelto" else ""
+                                        url_foto_sol = str(fila_actual["Foto_Solucion"])
+                                        sol_bytes = None
+                                        sol_nombre = None
+
+                                        if foto_solucion is not None:
+                                            sol_bytes = comprimir_imagen(foto_solucion)
+                                            sol_nombre = f"{id_sel}_solucion.jpg"
+                                            url_subida, err_drive = subir_foto_drive(sol_bytes, sol_nombre)
+                                            if url_subida:
+                                                url_foto_sol = url_subida
+                                            else:
+                                                st.warning(f"No se pudo subir la foto a Drive: {err_drive}")
+
+                                        actualizar_ticket_sheet(
+                                            id_ticket=id_sel,
+                                            estado=nuevo_estado,
+                                            fecha_res=fecha_res,
+                                            tecnico=tecnico.strip(),
+                                            comentarios=comentarios.strip(),
+                                            foto_sol=url_foto_sol,
+                                        )
+
+                                        if nuevo_estado == "Resuelto":
+                                            asunto_cierre = f"[{id_sel}] Ticket RESUELTO - {fila_actual['Sucursal']} ({fila_actual['Equipo_Item']})"
+                                            html_cierre = construir_html_correo(
+                                                titulo=f"Ticket {id_sel} Resuelto",
+                                                subtitulo=f"Cierre registrado por {CONTRATISTA['nombre']} · {fila_actual['Sucursal']}",
+                                                filas=[
+                                                    ("ID Ticket", id_sel),
+                                                    ("Sucursal", fila_actual["Sucursal"]),
+                                                    ("Equipo / Ítem", fila_actual["Equipo_Item"]),
+                                                    ("Fecha Resolución", fecha_res),
+                                                    ("Técnico", tecnico.strip()),
+                                                ],
+                                                detalle_titulo="Trabajo realizado",
+                                                detalle_texto=comentarios.strip(),
+                                                link_foto=url_foto_sol,
+                                            )
+                                            enviar_correo(
+                                                destinatarios_to=destinatarios_sucursal_y_admin(fila_actual["Sucursal"]),
+                                                destinatarios_cc=[CONTRATISTA["correo"]],
+                                                asunto=asunto_cierre,
+                                                cuerpo_html=html_cierre,
+                                                adjunto_bytes=sol_bytes,
+                                                adjunto_nombre=sol_nombre,
+                                            )
+
+                                        st.success(f"Ticket **{id_sel}** actualizado a **{nuevo_estado}**.")
+                                        st.rerun()
+                                    except Exception as e:
+                                        st.error(f"Error al actualizar el ticket: {e}")
+            except Exception as e:
+                st.error(f"Error conectando con Google Sheets: {e}")
+        else:
+            st.error("PIN de contratista incorrecto.")
+    else:
+        st.info("Ingresa el PIN de CLIMAGUIVAL para gestionar los tickets.")
+
+# ------------------------------------------------------------------------------
+# TAB 3: PANEL DE CONTROL (ADMINISTRACIÓN)
+# ------------------------------------------------------------------------------
+with tab_admin:
+    st.subheader("Panel de Control Operacional - San Camilo")
+    pin_adm = st.text_input("PIN de Administración", type="password", key="pin_adm")
+
+    if pin_adm:
+        if pin_adm == PIN_ADMIN:
+            col_btn1, col_btn2 = st.columns([1, 4])
+            with col_btn1:
+                if st.button("🔄 Actualizar datos"):
+                    cargar_datos.clear()
                     st.rerun()
+            with col_btn2:
+                st.link_button("📄 Abrir Google Sheets", st.secrets["SHEET_URL"])
 
-            st.markdown("#### Indicadores de Cumplimiento por Contratista")
-            st.dataframe(df_kpi, use_container_width=True, hide_index=True)
-
-            st.markdown("#### Base de Datos Completa de Tickets")
-            st.dataframe(df_f, use_container_width=True, hide_index=True)
-
-            st.markdown("#### Visor de Evidencias Fotográficas")
-            t_ver = st.selectbox("Selecciona un ticket para ver sus fotos:", df_f["ID_Ticket"].tolist())
-            f_ver = df_f[df_f["ID_Ticket"] == t_ver].iloc[0]
-            col_fp, col_fs = st.columns(2)
-            with col_fp:
-                st.write("**Foto del Problema (Sucursal):**")
-                if f_ver["Foto_Problema"] != "Sin foto" and os.path.exists(str(f_ver["Foto_Problema"])):
-                    st.image(str(f_ver["Foto_Problema"]), width=350)
+            try:
+                df = cargar_datos()
+                if df.empty:
+                    st.info("Aún no existen tickets registrados en la base de datos.")
                 else:
-                    st.caption("Sin foto adjunta.")
-            with col_fs:
-                st.write("**Foto de Solución (Contratista):**")
-                if f_ver["Foto_Solucion"] != "Sin foto" and os.path.exists(str(f_ver["Foto_Solucion"])):
-                    st.image(str(f_ver["Foto_Solucion"]), width=350)
-                else:
-                    st.caption("Aún sin foto de solución.")
+                    total = len(df)
+                    abiertos = int((df["Estado"] == "Abierto").sum())
+                    en_proceso = int((df["Estado"] == "En Proceso").sum())
+                    resueltos_df = df[df["Estado"] == "Resuelto"].copy()
+                    n_resueltos = len(resueltos_df)
 
-    elif clave != "":
-        st.error("Contraseña incorrecta.")
+                    cumplimiento_str = "S/D"
+                    if n_resueltos > 0:
+                        f_res = pd.to_datetime(resueltos_df["Fecha_Resolucion"], errors="coerce")
+                        f_sla = pd.to_datetime(resueltos_df["Fecha_Limite_SLA"], errors="coerce")
+                        validos = f_res.notna() & f_sla.notna()
+                        if validos.sum() > 0:
+                            en_plazo = (f_res[validos] <= f_sla[validos]).sum()
+                            pct = (en_plazo / validos.sum()) * 100
+                            cumplimiento_str = f"{pct:.1f}%"
+
+                    k1, k2, k3, k4, k5 = st.columns(5)
+                    k1.metric("Total Tickets", total)
+                    k2.metric("Abiertos", abiertos)
+                    k3.metric("En Proceso", en_proceso)
+                    k4.metric("Resueltos", n_resueltos)
+                    k5.metric("Cumplimiento SLA", cumplimiento_str)
+
+                    st.divider()
+                    g1, g2 = st.columns(2)
+                    with g1:
+                        st.markdown("**Tickets por Sucursal**")
+                        st.bar_chart(df["Sucursal"].value_counts(), color="#555936")
+                    with g2:
+                        st.markdown("**Tickets por Equipo / Ítem**")
+                        st.bar_chart(df["Equipo_Item"].value_counts(), color="#555936")
+
+                    st.divider()
+                    st.markdown("**Base Completa de Tickets**")
+                    st.dataframe(
+                        df.iloc[::-1],
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config={
+                            "Foto_Problema": st.column_config.LinkColumn("Foto Problema", display_text="Ver foto"),
+                            "Foto_Solucion": st.column_config.LinkColumn("Foto Solución", display_text="Ver foto"),
+                        },
+                    )
+
+                    buffer = io.BytesIO()
+                    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+                        df.to_excel(writer, index=False, sheet_name="Tickets")
+                    st.download_button(
+                        label="📥 Descargar reporte en Excel (.xlsx)",
+                        data=buffer.getvalue(),
+                        file_name=f"Reporte_Tickets_SanCamilo_{hora_chile().strftime('%Y%m%d')}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    )
+            except Exception as e:
+                st.error(f"Error al cargar panel de control: {e}")
+        else:
+            st.error("PIN de administración incorrecto.")
+    else:
+        st.info("Ingresa el PIN de administración para ver KPIs y descargar reportes.")
