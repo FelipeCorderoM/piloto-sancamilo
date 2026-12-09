@@ -98,11 +98,34 @@ ZONAS_AFECTADAS = [
 ]
 
 SLA_HORAS = {
-    "Crítica (Detiene operación / Riesgo)": 24,
-    "Alta (Afecta fuertemente el servicio)": 48,
-    "Media (Falla parcial / Operativo)": 72,
-    "Baja (Preventivo / Detalle menor)": 120,
+    "Reactivo Urgente (Emergencia / Detiene operación)": 24,
+    "Reactivo / Correctivo (Falla operativa)": 48,
+    "Correctivo Programado (Falla menor / Mejora)": 72,
+    "Preventivo (Limpieza / Revisión programada)": 120,
 }
+
+GUIA_MANTENCION = [
+    (
+        "Reactivo Urgente (Emergencia / Detiene operación)",
+        "24 hrs",
+        "Falla crítica que impide operar o genera riesgo inmediato",
+    ),
+    (
+        "Reactivo / Correctivo (Falla operativa)",
+        "48 hrs",
+        "Equipo averiado o funcionando mal, sin detener el local",
+    ),
+    (
+        "Correctivo Programado (Falla menor / Mejora)",
+        "72 hrs",
+        "Detalle menor, ajuste o trabajo coordinable",
+    ),
+    (
+        "Preventivo (Limpieza / Revisión programada)",
+        "120 hrs",
+        "Mantención periódica, limpieza de filtros o chequeo de rutina",
+    ),
+]
 
 COLUMNAS_SHEET = [
     "ID_Ticket",
@@ -348,7 +371,7 @@ def mostrar_guia_portada():
             <div class="sc-step-card">
                 <span class="sc-step-badge">PASO 2</span>
                 <h4>Describe la falla y adjunta foto</h4>
-                <p>Indica el equipo afectado, la zona y la gravedad del problema. Una foto agiliza el diagnóstico técnico.</p>
+                <p>Indica el equipo afectado, la zona y el tipo de mantención. Una foto agiliza el diagnóstico técnico.</p>
             </div>
             <div class="sc-step-card">
                 <span class="sc-step-badge">PASO 3</span>
@@ -607,6 +630,13 @@ with tab_sucursal:
         if pin_ingresado == SUCURSALES[sucursal_sel]["pin"]:
             st.success(f"Acceso validado: **{sucursal_sel}**")
 
+            with st.expander("ℹ️ Guía rápida: ¿Qué tipo de mantención elegir?"):
+                df_guia = pd.DataFrame(
+                    GUIA_MANTENCION,
+                    columns=["Tipo de Mantención", "Plazo SLA", "Cuándo usarla"],
+                )
+                st.dataframe(df_guia, use_container_width=True, hide_index=True)
+
             with st.form("form_nuevo_ticket", clear_on_submit=True):
                 c1, c2 = st.columns(2)
                 with c1:
@@ -614,7 +644,11 @@ with tab_sucursal:
                     equipo = st.selectbox("Equipo / Ítem afectado *", CONTRATISTA["equipos"])
                 with c2:
                     zona = st.selectbox("Zona afectada *", ZONAS_AFECTADAS)
-                    gravedad = st.selectbox("Nivel de gravedad *", list(SLA_HORAS.keys()))
+                    tipo_mantencion = st.selectbox(
+                        "Tipo de mantención *",
+                        list(SLA_HORAS.keys()),
+                        help="24 hrs: Reactivo Urgente | 48 hrs: Reactivo/Correctivo | 72 hrs: Correctivo Programado | 120 hrs: Preventivo",
+                    )
 
                 descripcion = st.text_area(
                     "Descripción detallada de la falla *",
@@ -637,7 +671,7 @@ with tab_sucursal:
                                 df_actual = cargar_datos()
                                 nuevo_id = generar_nuevo_id(df_actual)
                                 ahora = hora_chile()
-                                horas_sla = SLA_HORAS[gravedad]
+                                horas_sla = SLA_HORAS[tipo_mantencion]
                                 limite_sla = ahora + timedelta(hours=horas_sla)
 
                                 url_foto = ""
@@ -661,7 +695,7 @@ with tab_sucursal:
                                     "Solicitado_Por": solicitado_por.strip(),
                                     "Equipo_Item": equipo,
                                     "Zona_Afectada": zona,
-                                    "Gravedad": gravedad,
+                                    "Gravedad": tipo_mantencion,
                                     "Descripcion_Problema": descripcion.strip(),
                                     "Foto_Problema": url_foto,
                                     "Tecnico_Asignado": "",
@@ -681,7 +715,7 @@ with tab_sucursal:
                                         ("Solicitado por", solicitado_por.strip()),
                                         ("Equipo / Ítem", equipo),
                                         ("Zona Afectada", zona),
-                                        ("Gravedad", gravedad),
+                                        ("Tipo de Mantención", tipo_mantencion),
                                         ("Fecha Creación", nuevo_registro["Fecha_Creacion"]),
                                         ("Plazo Máximo (SLA)", f"{nuevo_registro['Fecha_Limite_SLA']} ({horas_sla} hrs)"),
                                     ],
@@ -700,7 +734,7 @@ with tab_sucursal:
                                 )
 
                                 st.success(
-                                    f"Ticket **{nuevo_id}** registrado correctamente. Plazo SLA: **{nuevo_registro['Fecha_Limite_SLA']}**."
+                                    f"Ticket **{nuevo_id}** registrado correctamente. Plazo SLA: **{nuevo_registro['Fecha_Limite_SLA']}** ({horas_sla} hrs)."
                                 )
                                 if aviso_drive:
                                     st.warning(f"No se pudo subir la foto a Drive ({aviso_drive}), pero se intentó enviar adjunta al correo.")
@@ -735,7 +769,8 @@ with tab_sucursal:
                         use_container_width=True,
                         hide_index=True,
                         column_config={
-                            "Foto_Solucion": st.column_config.LinkColumn("Foto Solución", display_text="Ver foto")
+                            "Gravedad": st.column_config.TextColumn("Tipo de Mantención"),
+                            "Foto_Solucion": st.column_config.LinkColumn("Foto Solución", display_text="Ver foto"),
                         },
                     )
             except Exception as e:
@@ -778,6 +813,7 @@ with tab_contratista:
                     use_container_width=True,
                     hide_index=True,
                     column_config={
+                        "Gravedad": st.column_config.TextColumn("Tipo de Mantención"),
                         "Foto_Problema": st.column_config.LinkColumn("Foto Problema", display_text="Ver foto"),
                         "Foto_Solucion": st.column_config.LinkColumn("Foto Solución", display_text="Ver foto"),
                     },
@@ -800,7 +836,10 @@ with tab_contratista:
 
                     with st.expander("Ver detalle completo del problema y fotografía", expanded=True):
                         st.write(f"**Sucursal:** {fila_actual['Sucursal']} | **Solicitado por:** {fila_actual['Solicitado_Por']}")
-                        st.write(f"**Equipo:** {fila_actual['Equipo_Item']} | **Zona:** {fila_actual['Zona_Afectada']} | **Gravedad:** {fila_actual['Gravedad']}")
+                        st.write(
+                            f"**Equipo:** {fila_actual['Equipo_Item']} | **Zona:** {fila_actual['Zona_Afectada']} | "
+                            f"**Tipo de Mantención:** {fila_actual['Gravedad']}"
+                        )
                         st.write(f"**Plazo SLA:** {fila_actual['Fecha_Limite_SLA']}")
                         st.write(f"**Descripción:** {fila_actual['Descripcion_Problema']}")
                         mostrar_foto_drive(fila_actual["Foto_Problema"], "Abrir foto del problema en Drive")
@@ -866,6 +905,7 @@ with tab_contratista:
                                                     ("ID Ticket", id_sel),
                                                     ("Sucursal", fila_actual["Sucursal"]),
                                                     ("Equipo / Ítem", fila_actual["Equipo_Item"]),
+                                                    ("Tipo de Mantención", fila_actual["Gravedad"]),
                                                     ("Fecha Resolución", fecha_res),
                                                     ("Técnico", tecnico.strip()),
                                                 ],
@@ -954,6 +994,7 @@ with tab_admin:
                         use_container_width=True,
                         hide_index=True,
                         column_config={
+                            "Gravedad": st.column_config.TextColumn("Tipo de Mantención"),
                             "Foto_Problema": st.column_config.LinkColumn("Foto Problema", display_text="Ver foto"),
                             "Foto_Solucion": st.column_config.LinkColumn("Foto Solución", display_text="Ver foto"),
                         },
