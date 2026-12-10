@@ -3,18 +3,25 @@ import io
 import os
 import re
 import smtplib
+import zipfile
 from datetime import datetime, timedelta, timezone
 from email import encoders
 from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from urllib.parse import urlencode
 
 import gspread
 import pandas as pd
 import requests
 import streamlit as st
 from google.oauth2.service_account import Credentials
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+try:
+    import qrcode
+except ImportError:
+    qrcode = None
 
 # ==============================================================================
 # 1. CONFIGURACIÓN DEL PILOTO (EDITA AQUÍ CORREOS, PINS Y SUCURSALES)
@@ -103,6 +110,8 @@ SLA_HORAS = {
     "Correctivo Programado (Falla menor / Mejora)": 72,
     "Preventivo (Limpieza / Revisión programada)": 120,
 }
+
+UMBRAL_RIESGO_HORAS = 6  # Amarillo cuando faltan <= 6 horas para vencer el SLA
 
 GUIA_MANTENCION = [
     (
@@ -262,6 +271,33 @@ def aplicar_diseno_sancamilo():
                 margin: 10px 0 18px 0;
             }}
 
+            /* Banners de alerta SLA */
+            .sc-sla-banner {{
+                border-radius: 10px;
+                padding: 12px 16px;
+                font-size: 0.94rem;
+                font-weight: 600;
+                margin: 8px 0 14px 0;
+            }}
+            .sc-sla-rojo {{
+                background-color: #FDECEA;
+                border: 1px solid #F5C2C0;
+                border-left: 5px solid #B91C1C;
+                color: #7F1D1D;
+            }}
+            .sc-sla-amarillo {{
+                background-color: #FEF7E0;
+                border: 1px solid #F6DC8C;
+                border-left: 5px solid #D97706;
+                color: #78350F;
+            }}
+            .sc-sla-verde {{
+                background-color: #EEF5EC;
+                border: 1px solid #C6DEC1;
+                border-left: 5px solid #2E7D32;
+                color: #1B4332;
+            }}
+
             /* Tarjetas guía de portada (3 pasos) */
             .sc-steps-grid {{
                 display: grid;
@@ -360,6 +396,18 @@ def mostrar_aviso_sancamilo(texto, icono="🔑"):
     )
 
 
+def mostrar_banner_sla(texto, categoria):
+    clase = {
+        "vencido": "sc-sla-rojo",
+        "riesgo": "sc-sla-amarillo",
+        "en_plazo": "sc-sla-verde",
+    }.get(categoria, "sc-sla-verde")
+    st.markdown(
+        f'<div class="sc-sla-banner {clase}">{texto}</div>',
+        unsafe_allow_html=True,
+    )
+
+
 def mostrar_guia_portada():
     st.markdown(
         f"""
@@ -417,7 +465,149 @@ def selector_evidencia_fotografica(titulo, clave_prefijo, nonce):
 
 
 # ==============================================================================
-# 3. CONEXIÓN A GOOGLE SHEETS, GOOGLE DRIVE Y CORREO
+# 3. GENERADOR DE AFICHES QR POR SUCURSAL
+# ==============================================================================
+
+
+def _cargar_fuente(tamano, negrita=False):
+    candidatas = (
+        [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "arialbd.ttf",
+        ]
+        if negrita
+        else [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "arial.ttf",
+        ]
+    )
+    for ruta in candidatas:
+        if os.path.exists(ruta):
+            try:
+                return ImageFont.truetype(ruta, tamano)
+            except Exception:
+                pass
+    try:
+        return ImageFont.load_default(size=tamano)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def _dibujar_centrado(draw, y, texto, fuente, color, ancho=800):
+    bbox = draw.textbbox((0, 0), texto, font=fuente)
+    ancho_txt = bbox[2] - bbox[0]
+    draw.text(((ancho - ancho_txt) / 2, y), texto, font=fuente, fill=color)
+
+
+def generar_afiche_qr(nombre_sucursal, url_base, pin_sucursal="", incluir_pin=False):
+    """Genera un afiche PNG imprimible con estética San Camilo y QR preseleccionado a la sucursal."""
+    base_limpia = url_base.strip().rstrip("/")
+    url_completa = f"{base_limpia}/?{urlencode({'sucursal': nombre_sucursal})}"
+
+    qr = qrcode.QRCode(
+        version=None,
+        error_correction=qrcode.constants.ERROR_CORRECT_H,
+        box_size=12,
+        border=2,
+    )
+    qr.add_data(url_completa)
+    qr.make(fit=True)
+    img_qr = qr.make_image(fill_color="#2B2D1B", back_color="#FFFFFF").convert("RGB")
+
+    ancho, alto = 800, 1060
+    lienzo = Image.new("RGB", (ancho, alto), "#FAF7F2")
+    draw = ImageDraw.Draw(lienzo)
+
+    # Borde exterior suave
+    draw.rectangle([(0, 0), (ancho - 1, alto - 1)], outline="#DFD4C3", width=3)
+
+    # Encabezado corporativo verde oliva + franja durazno
+    draw.rectangle([(0, 0), (ancho, 198)], fill="#555936")
+    draw.rectangle([(0, 198), (ancho, 208)], fill="#F3D5BD")
+
+    f_hdr_tit = _cargar_fuente(34, negrita=True)
+    f_hdr_sub = _cargar_fuente(21, negrita=False)
+    f_suc = _cargar_fuente(44, negrita=True)
+    f_inst = _cargar_fuente(24, negrita=False)
+    f_pin = _cargar_fuente(24, negrita=True)
+    f_foot = _cargar_fuente(19, negrita=False)
+
+    if LOGO_PATH and os.path.exists(LOGO_PATH):
+        try:
+            logo = Image.open(LOGO_PATH).convert("RGB")
+            logo.thumbnail((136, 136))
+            lw, lh = logo.size
+            lx, ly = 48, (198 - lh) // 2
+            draw.rounded_rectangle(
+                [(lx - 4, ly - 4), (lx + lw + 4, ly + lh + 4)],
+                radius=14,
+                outline="#F3D5BD",
+                width=3,
+            )
+            lienzo.paste(logo, (lx, ly))
+            draw.text((lx + lw + 28, 56), "PORTAL DE MANTENCIÓN", font=f_hdr_tit, fill="#F3D5BD")
+            draw.text((lx + lw + 28, 108), "San Camilo · Gestión de Tickets y SLA", font=f_hdr_sub, fill="#FAF7F2")
+        except Exception:
+            _dibujar_centrado(draw, 54, "PORTAL DE MANTENCIÓN · SAN CAMILO", f_hdr_tit, "#F3D5BD", ancho)
+            _dibujar_centrado(draw, 108, "Gestión de Tickets y Control de SLA", f_hdr_sub, "#FAF7F2", ancho)
+    else:
+        _dibujar_centrado(draw, 54, "PORTAL DE MANTENCIÓN · SAN CAMILO", f_hdr_tit, "#F3D5BD", ancho)
+        _dibujar_centrado(draw, 108, "Gestión de Tickets y Control de SLA", f_hdr_sub, "#FAF7F2", ancho)
+
+    # Nombre de la sucursal e instrucciones
+    _dibujar_centrado(draw, 246, nombre_sucursal, f_suc, "#2B2D1B", ancho)
+    _dibujar_centrado(draw, 314, "Escanea este código con la cámara de tu celular", f_inst, "#575844", ancho)
+    _dibujar_centrado(draw, 348, "para reportar una falla de mantención", f_inst, "#575844", ancho)
+
+    # Tarjeta blanca con el código QR centrado
+    draw.rounded_rectangle([(165, 404), (635, 874)], radius=22, fill="#FFFFFF", outline="#DFD4C3", width=3)
+    resampling = getattr(Image, "Resampling", Image).NEAREST
+    qr_redim = img_qr.resize((420, 420), resample=resampling)
+    lienzo.paste(qr_redim, (190, 429))
+
+    # Pastilla inferior (PIN opcional o instrucción de seguridad)
+    draw.rounded_rectangle([(165, 898), (635, 952)], radius=14, fill="#F1EBE1", outline="#DFD4C3", width=2)
+    if incluir_pin and pin_sucursal:
+        _dibujar_centrado(draw, 912, f"PIN de acceso: {pin_sucursal}", f_pin, "#555936", ancho)
+    else:
+        _dibujar_centrado(draw, 912, "Ingresa con el PIN de tu sucursal", f_pin, "#555936", ancho)
+
+    # Pie corporativo
+    draw.rectangle([(0, 986), (ancho, alto)], fill="#F1EBE1")
+    draw.line([(0, 986), (ancho, 986)], fill="#DFD4C3", width=2)
+    _dibujar_centrado(
+        draw,
+        1012,
+        f"San Camilo · Desde 1884  |  Contratista: {CONTRATISTA['nombre']}",
+        f_foot,
+        "#555936",
+        ancho,
+    )
+
+    salida = io.BytesIO()
+    lienzo.save(salida, format="PNG", optimize=True)
+    return salida.getvalue(), url_completa
+
+
+def generar_zip_qrs(url_base, incluir_pin=False):
+    buffer_zip = io.BytesIO()
+    with zipfile.ZipFile(buffer_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+        for nombre, datos in SUCURSALES.items():
+            png_bytes, _ = generar_afiche_qr(
+                nombre_sucursal=nombre,
+                url_base=url_base,
+                pin_sucursal=datos.get("pin", ""),
+                incluir_pin=incluir_pin,
+            )
+            nombre_archivo = re.sub(r"[^A-Za-z0-9_-]+", "_", nombre).strip("_")
+            zf.writestr(f"QR_{nombre_archivo}.png", png_bytes)
+    return buffer_zip.getvalue()
+
+
+# ==============================================================================
+# 4. LÓGICA DE SEMÁFORO SLA
 # ==============================================================================
 
 
@@ -427,6 +617,62 @@ def hora_chile():
         return datetime.now(ZoneInfo("America/Santiago"))
     except Exception:
         return datetime.now(timezone(timedelta(hours=-3)))
+
+
+def formatear_horas(horas_abs):
+    if horas_abs < 1:
+        minutos = max(1, int(round(horas_abs * 60)))
+        return f"{minutos} min"
+    if horas_abs >= 48:
+        dias = int(horas_abs // 24)
+        resto = int(round(horas_abs % 24))
+        return f"{dias}d {resto}h" if resto > 0 else f"{dias}d"
+    return f"{int(round(horas_abs))}h"
+
+
+def evaluar_sla_fila(row, ahora_naive):
+    estado = str(row.get("Estado", "")).strip()
+    limite = pd.to_datetime(row.get("Fecha_Limite_SLA", ""), errors="coerce")
+
+    if pd.isna(limite):
+        return "⚪ Sin SLA", 999999.0, "sin_datos"
+
+    if estado == "Resuelto":
+        f_res = pd.to_datetime(row.get("Fecha_Resolucion", ""), errors="coerce")
+        if pd.isna(f_res):
+            return "✅ Resuelto", 999998.0, "cumplido"
+        diff_h = (limite - f_res).total_seconds() / 3600.0
+        if diff_h >= 0:
+            return "✅ Cumplido en plazo", 999990.0, "cumplido"
+        return f"⚠️ Resuelto fuera de plazo (+{formatear_horas(abs(diff_h))})", 999995.0, "incumplido"
+
+    diff_h = (limite - ahora_naive).total_seconds() / 3600.0
+    if diff_h < 0:
+        return f"🔴 Vencido (-{formatear_horas(abs(diff_h))})", diff_h, "vencido"
+    if diff_h <= UMBRAL_RIESGO_HORAS:
+        return f"🟡 Por vencer ({formatear_horas(diff_h)})", diff_h, "riesgo"
+    return f"🟢 En plazo ({formatear_horas(diff_h)})", diff_h, "en_plazo"
+
+
+def enriquecer_con_sla(df):
+    df_out = df.copy()
+    if df_out.empty:
+        df_out["Estado_SLA"] = pd.Series(dtype="object")
+        df_out["_sla_orden"] = pd.Series(dtype="float64")
+        df_out["_sla_cat"] = pd.Series(dtype="object")
+        return df_out
+
+    ahora_naive = hora_chile().replace(tzinfo=None)
+    resultados = df_out.apply(lambda r: evaluar_sla_fila(r, ahora_naive), axis=1)
+    df_out["Estado_SLA"] = [x[0] for x in resultados]
+    df_out["_sla_orden"] = [x[1] for x in resultados]
+    df_out["_sla_cat"] = [x[2] for x in resultados]
+    return df_out
+
+
+# ==============================================================================
+# 5. CONEXIÓN A GOOGLE SHEETS, GOOGLE DRIVE Y CORREO
+# ==============================================================================
 
 
 @st.cache_resource
@@ -534,7 +780,15 @@ def mostrar_foto_drive(url_foto, etiqueta="Ver foto en Google Drive"):
     st.link_button(f"🔗 {etiqueta}", url)
 
 
-def construir_html_correo(titulo, subtitulo, filas, detalle_titulo, detalle_texto, link_foto=None):
+def construir_html_correo(
+    titulo,
+    subtitulo,
+    filas,
+    detalle_titulo,
+    detalle_texto,
+    link_foto=None,
+    color_header="#555936",
+):
     filas_html = "".join(
         f"""
         <tr>
@@ -558,7 +812,7 @@ def construir_html_correo(titulo, subtitulo, filas, detalle_titulo, detalle_text
 
     return f"""
     <div style="font-family:Arial,sans-serif; max-width:620px; margin:0 auto; border:1px solid #E2D9CB; border-radius:12px; overflow:hidden; background:#FAF7F2;">
-      <div style="background:#555936; padding:18px 24px; border-bottom:4px solid #F3D5BD;">
+      <div style="background:{color_header}; padding:18px 24px; border-bottom:4px solid #F3D5BD;">
         <h2 style="margin:0; color:#F3D5BD; font-size:20px;">{titulo}</h2>
         <p style="margin:4px 0 0 0; color:#FAF7F2; font-size:13px;">{subtitulo}</p>
       </div>
@@ -566,8 +820,8 @@ def construir_html_correo(titulo, subtitulo, filas, detalle_titulo, detalle_text
         <table style="width:100%; border-collapse:collapse; font-size:14px;">
           {filas_html}
         </table>
-        <div style="margin-top:16px; padding:12px 14px; background:#FAF7F2; border-left:4px solid #555936; border-radius:6px;">
-          <div style="font-weight:600; color:#555936; margin-bottom:4px;">{detalle_titulo}</div>
+        <div style="margin-top:16px; padding:12px 14px; background:#FAF7F2; border-left:4px solid {color_header}; border-radius:6px;">
+          <div style="font-weight:600; color:{color_header}; margin-bottom:4px;">{detalle_titulo}</div>
           <div style="color:#2B2D1B; font-size:14px;">{detalle_texto}</div>
         </div>
         {boton_foto}
@@ -629,7 +883,7 @@ def destinatarios_sucursal_y_admin(nombre_sucursal):
 
 
 # ==============================================================================
-# 4. INTERFAZ PRINCIPAL
+# 6. INTERFAZ PRINCIPAL
 # ==============================================================================
 
 if "nonce_suc" not in st.session_state:
@@ -667,7 +921,6 @@ with tab_sucursal:
         if pin_ingresado == SUCURSALES[sucursal_sel]["pin"]:
             st.success(f"Acceso validado: **{sucursal_sel}**")
 
-            # Mostrar confirmación tras crear un ticket
             flash_suc = st.session_state.pop("flash_suc", None)
             if flash_suc:
                 st.success(flash_suc["ok"])
@@ -817,15 +1070,16 @@ with tab_sucursal:
             st.divider()
             st.markdown(f"#### 📋 Estado de tickets de {sucursal_sel}")
             try:
-                df_suc = cargar_datos()
+                df_suc = enriquecer_con_sla(cargar_datos())
                 df_suc = df_suc[df_suc["Sucursal"] == sucursal_sel]
                 if df_suc.empty:
                     mostrar_aviso_sancamilo("Esta sucursal aún no registra tickets.", icono="📋")
                 else:
                     cols_vista = [
                         "ID_Ticket",
-                        "Fecha_Creacion",
                         "Estado",
+                        "Estado_SLA",
+                        "Fecha_Creacion",
                         "Equipo_Item",
                         "Gravedad",
                         "Fecha_Limite_SLA",
@@ -834,10 +1088,11 @@ with tab_sucursal:
                         "Foto_Solucion",
                     ]
                     st.dataframe(
-                        df_suc[cols_vista].iloc[::-1],
+                        df_suc.iloc[::-1][cols_vista],
                         use_container_width=True,
                         hide_index=True,
                         column_config={
+                            "Estado_SLA": st.column_config.TextColumn("Semáforo SLA"),
                             "Gravedad": st.column_config.TextColumn("Tipo de Mantención"),
                             "Foto_Solucion": st.column_config.LinkColumn("Foto Solución", display_text="Ver foto"),
                         },
@@ -868,13 +1123,33 @@ with tab_contratista:
                     st.warning(flash_cont["drive_warn"])
 
             try:
-                df_all = cargar_datos()
+                df_all = enriquecer_con_sla(cargar_datos())
                 df_cont = df_all[df_all["Contratista"] == CONTRATISTA["nombre"]].copy()
 
-                m1, m2, m3 = st.columns(3)
+                n_vencidos_c = int((df_cont["_sla_cat"] == "vencido").sum())
+                n_riesgo_c = int((df_cont["_sla_cat"] == "riesgo").sum())
+
+                m1, m2, m3, m4 = st.columns(4)
                 m1.metric("Tickets Abiertos", int((df_cont["Estado"] == "Abierto").sum()))
                 m2.metric("En Proceso", int((df_cont["Estado"] == "En Proceso").sum()))
-                m3.metric("Resueltos", int((df_cont["Estado"] == "Resuelto").sum()))
+                m3.metric(
+                    "🔴 SLA Vencido",
+                    n_vencidos_c,
+                    delta=f"{n_riesgo_c} por vencer (<{UMBRAL_RIESGO_HORAS}h)" if n_riesgo_c > 0 else "Sin alertas próximas",
+                    delta_color="off",
+                )
+                m4.metric("Resueltos", int((df_cont["Estado"] == "Resuelto").sum()))
+
+                if n_vencidos_c > 0:
+                    mostrar_banner_sla(
+                        f"🚨 Prioridad alta: tienes {n_vencidos_c} ticket(s) con SLA vencido. La lista está ordenada por urgencia.",
+                        "vencido",
+                    )
+                elif n_riesgo_c > 0:
+                    mostrar_banner_sla(
+                        f"⏳ Atención: tienes {n_riesgo_c} ticket(s) que vencen en menos de {UMBRAL_RIESGO_HORAS} horas.",
+                        "riesgo",
+                    )
 
                 filtro_est = st.multiselect(
                     "Filtrar por estado",
@@ -882,12 +1157,31 @@ with tab_contratista:
                     default=["Abierto", "En Proceso"],
                 )
                 df_filtrado = df_cont[df_cont["Estado"].isin(filtro_est)] if filtro_est else df_cont
+                df_filtrado = df_filtrado.sort_values(by="_sla_orden", ascending=True)
 
+                cols_cont = [
+                    "ID_Ticket",
+                    "Estado_SLA",
+                    "Estado",
+                    "Sucursal",
+                    "Equipo_Item",
+                    "Zona_Afectada",
+                    "Gravedad",
+                    "Fecha_Creacion",
+                    "Fecha_Limite_SLA",
+                    "Solicitado_Por",
+                    "Descripcion_Problema",
+                    "Foto_Problema",
+                    "Tecnico_Asignado",
+                    "Comentarios_Resolucion",
+                    "Foto_Solucion",
+                ]
                 st.dataframe(
-                    df_filtrado.iloc[::-1],
+                    df_filtrado[cols_cont],
                     use_container_width=True,
                     hide_index=True,
                     column_config={
+                        "Estado_SLA": st.column_config.TextColumn("Semáforo SLA"),
                         "Gravedad": st.column_config.TextColumn("Tipo de Mantención"),
                         "Foto_Problema": st.column_config.LinkColumn("Foto Problema", display_text="Ver foto"),
                         "Foto_Solucion": st.column_config.LinkColumn("Foto Solución", display_text="Ver foto"),
@@ -896,18 +1190,23 @@ with tab_contratista:
 
                 st.divider()
                 st.markdown("#### ✅ Actualizar o Cerrar un Ticket")
-                pendientes = df_cont[df_cont["Estado"] != "Resuelto"]
+                pendientes = df_cont[df_cont["Estado"] != "Resuelto"].sort_values(by="_sla_orden", ascending=True)
 
                 if pendientes.empty:
                     mostrar_aviso_sancamilo("No hay tickets pendientes por gestionar en este momento.", icono="✅")
                 else:
                     opciones = {
-                        f"{row['ID_Ticket']} | {row['Sucursal']} | {row['Equipo_Item']} ({row['Estado']})": row["ID_Ticket"]
+                        f"{row['Estado_SLA']}  |  {row['ID_Ticket']} · {row['Sucursal']} · {row['Equipo_Item']} ({row['Estado']})": row["ID_Ticket"]
                         for _, row in pendientes.iterrows()
                     }
-                    sel_label = st.selectbox("Selecciona el ticket a actualizar", list(opciones.keys()))
+                    sel_label = st.selectbox("Selecciona el ticket a actualizar (ordenados por prioridad SLA)", list(opciones.keys()))
                     id_sel = opciones[sel_label]
                     fila_actual = pendientes[pendientes["ID_Ticket"] == id_sel].iloc[0]
+
+                    mostrar_banner_sla(
+                        f"{fila_actual['Estado_SLA']} · Plazo límite: {fila_actual['Fecha_Limite_SLA']}",
+                        fila_actual["_sla_cat"],
+                    )
 
                     with st.expander("Ver detalle completo del problema y fotografía", expanded=True):
                         st.write(f"**Sucursal:** {fila_actual['Sucursal']} | **Solicitado por:** {fila_actual['Solicitado_Por']}")
@@ -915,7 +1214,6 @@ with tab_contratista:
                             f"**Equipo:** {fila_actual['Equipo_Item']} | **Zona:** {fila_actual['Zona_Afectada']} | "
                             f"**Tipo de Mantención:** {fila_actual['Gravedad']}"
                         )
-                        st.write(f"**Plazo SLA:** {fila_actual['Fecha_Limite_SLA']}")
                         st.write(f"**Descripción:** {fila_actual['Descripcion_Problema']}")
                         mostrar_foto_drive(fila_actual["Foto_Problema"], "Abrir foto del problema en Drive")
 
@@ -1043,13 +1341,16 @@ with tab_admin:
                 st.link_button("📄 Abrir Google Sheets", st.secrets["SHEET_URL"])
 
             try:
-                df = cargar_datos()
+                df = enriquecer_con_sla(cargar_datos())
                 if df.empty:
                     mostrar_aviso_sancamilo("Aún no existen tickets registrados en la base de datos.", icono="📊")
                 else:
                     total = len(df)
                     abiertos = int((df["Estado"] == "Abierto").sum())
                     en_proceso = int((df["Estado"] == "En Proceso").sum())
+                    pendientes_total = abiertos + en_proceso
+                    n_vencidos = int((df["_sla_cat"] == "vencido").sum())
+                    n_riesgo = int((df["_sla_cat"] == "riesgo").sum())
                     resueltos_df = df[df["Estado"] == "Resuelto"].copy()
                     n_resueltos = len(resueltos_df)
 
@@ -1065,10 +1366,110 @@ with tab_admin:
 
                     k1, k2, k3, k4, k5 = st.columns(5)
                     k1.metric("Total Tickets", total)
-                    k2.metric("Abiertos", abiertos)
-                    k3.metric("En Proceso", en_proceso)
+                    k2.metric(
+                        "Activos",
+                        pendientes_total,
+                        delta=f"{abiertos} abiertos · {en_proceso} en proceso",
+                        delta_color="off",
+                    )
+                    k3.metric(
+                        "🔴 SLA Vencido",
+                        n_vencidos,
+                        delta=f"{n_riesgo} por vencer (<{UMBRAL_RIESGO_HORAS}h)",
+                        delta_color="off",
+                    )
                     k4.metric("Resueltos", n_resueltos)
                     k5.metric("Cumplimiento SLA", cumplimiento_str)
+
+                    # Bloque de Alertas SLA y Recordatorio 1-clic
+                    df_alertas = df[df["_sla_cat"].isin(["vencido", "riesgo"])].sort_values(by="_sla_orden", ascending=True)
+                    if not df_alertas.empty:
+                        st.divider()
+                        st.markdown("#### 🚨 Alertas de SLA (Tickets Vencidos o Por Vencer)")
+                        cols_alerta = [
+                            "ID_Ticket",
+                            "Estado_SLA",
+                            "Estado",
+                            "Sucursal",
+                            "Equipo_Item",
+                            "Gravedad",
+                            "Fecha_Limite_SLA",
+                            "Tecnico_Asignado",
+                        ]
+                        st.dataframe(
+                            df_alertas[cols_alerta],
+                            use_container_width=True,
+                            hide_index=True,
+                            column_config={
+                                "Estado_SLA": st.column_config.TextColumn("Semáforo SLA"),
+                                "Gravedad": st.column_config.TextColumn("Tipo de Mantención"),
+                            },
+                        )
+
+                        with st.container(border=True):
+                            st.markdown("**📧 Enviar recordatorio de seguimiento a contratista**")
+                            opciones_alerta = {
+                                f"{r['Estado_SLA']} | {r['ID_Ticket']} · {r['Sucursal']} · {r['Equipo_Item']}": r["ID_Ticket"]
+                                for _, r in df_alertas.iterrows()
+                            }
+                            col_a1, col_a2 = st.columns([3, 1])
+                            with col_a1:
+                                sel_alerta = st.selectbox(
+                                    "Ticket a reclamar / recordar",
+                                    list(opciones_alerta.keys()),
+                                    label_visibility="collapsed",
+                                )
+                            with col_a2:
+                                btn_recordatorio = st.button(
+                                    "📧 Enviar Recordatorio",
+                                    type="primary",
+                                    use_container_width=True,
+                                )
+
+                            if btn_recordatorio:
+                                id_rec = opciones_alerta[sel_alerta]
+                                fila_rec = df_alertas[df_alertas["ID_Ticket"] == id_rec].iloc[0]
+                                es_vencido = fila_rec["_sla_cat"] == "vencido"
+                                etiqueta_asunto = "SLA VENCIDO" if es_vencido else "SLA PRÓXIMO A VENCER"
+
+                                asunto_rec = f"[RECORDATORIO {etiqueta_asunto}] {id_rec} - {fila_rec['Sucursal']} ({fila_rec['Equipo_Item']})"
+                                html_rec = construir_html_correo(
+                                    titulo=f"Seguimiento Urgente · {id_rec}",
+                                    subtitulo=f"{fila_rec['Estado_SLA']} · {fila_rec['Sucursal']}",
+                                    filas=[
+                                        ("ID Ticket", id_rec),
+                                        ("Estado SLA", fila_rec["Estado_SLA"]),
+                                        ("Estado Actual", fila_rec["Estado"]),
+                                        ("Sucursal", fila_rec["Sucursal"]),
+                                        ("Equipo / Ítem", fila_rec["Equipo_Item"]),
+                                        ("Tipo de Mantención", fila_rec["Gravedad"]),
+                                        ("Fecha Creación", fila_rec["Fecha_Creacion"]),
+                                        ("Plazo Máximo (SLA)", fila_rec["Fecha_Limite_SLA"]),
+                                        ("Técnico Asignado", fila_rec["Tecnico_Asignado"] or "Sin asignar"),
+                                    ],
+                                    detalle_titulo="Solicitud de actualización",
+                                    detalle_texto=(
+                                        f"Se solicita priorizar la atención del ticket {id_rec} e informar a la brevedad "
+                                        f"el estado de visita y fecha estimada de resolución en el portal de San Camilo. "
+                                        f"Falla reportada: {fila_rec['Descripcion_Problema']}"
+                                    ),
+                                    link_foto=fila_rec["Foto_Problema"],
+                                    color_header="#9B2C2C" if es_vencido else "#B45309",
+                                )
+
+                                with st.spinner(f"Enviando recordatorio de {id_rec} a {CONTRATISTA['nombre']}..."):
+                                    ok_r, msg_r = enviar_correo(
+                                        destinatarios_to=[CONTRATISTA["correo"]],
+                                        destinatarios_cc=destinatarios_sucursal_y_admin(fila_rec["Sucursal"]),
+                                        asunto=asunto_rec,
+                                        cuerpo_html=html_rec,
+                                    )
+                                if ok_r:
+                                    st.success(f"Recordatorio de **{id_rec}** enviado a **{CONTRATISTA['nombre']}** con copia a sucursal y administración.")
+                                else:
+                                    st.error(f"No se pudo enviar el recordatorio: {msg_r}")
+                    else:
+                        mostrar_banner_sla("🟢 Todos los tickets activos se encuentran dentro del plazo SLA.", "en_plazo")
 
                     st.divider()
                     g1, g2 = st.columns(2)
@@ -1081,20 +1482,42 @@ with tab_admin:
 
                     st.divider()
                     st.markdown("**Base Completa de Tickets**")
+                    cols_admin = [
+                        "ID_Ticket",
+                        "Estado",
+                        "Estado_SLA",
+                        "Fecha_Creacion",
+                        "Fecha_Limite_SLA",
+                        "Fecha_Resolucion",
+                        "Sucursal",
+                        "Solicitado_Por",
+                        "Equipo_Item",
+                        "Zona_Afectada",
+                        "Gravedad",
+                        "Descripcion_Problema",
+                        "Foto_Problema",
+                        "Tecnico_Asignado",
+                        "Comentarios_Resolucion",
+                        "Foto_Solucion",
+                    ]
                     st.dataframe(
-                        df.iloc[::-1],
+                        df.iloc[::-1][cols_admin],
                         use_container_width=True,
                         hide_index=True,
                         column_config={
+                            "Estado_SLA": st.column_config.TextColumn("Semáforo SLA"),
                             "Gravedad": st.column_config.TextColumn("Tipo de Mantención"),
                             "Foto_Problema": st.column_config.LinkColumn("Foto Problema", display_text="Ver foto"),
                             "Foto_Solucion": st.column_config.LinkColumn("Foto Solución", display_text="Ver foto"),
                         },
                     )
 
+                    df_excel = df[cols_admin].rename(
+                        columns={"Gravedad": "Tipo_Mantencion", "Estado_SLA": "Semaforo_SLA"}
+                    )
                     buffer = io.BytesIO()
                     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-                        df.to_excel(writer, index=False, sheet_name="Tickets")
+                        df_excel.to_excel(writer, index=False, sheet_name="Tickets")
                     st.download_button(
                         label="📥 Descargar reporte en Excel (.xlsx)",
                         data=buffer.getvalue(),
@@ -1103,10 +1526,68 @@ with tab_admin:
                     )
             except Exception as e:
                 st.error(f"Error al cargar panel de control: {e}")
+
+            # ------------------------------------------------------------------
+            # GENERADOR DE CÓDIGOS QR POR SUCURSAL (SIEMPRE DISPONIBLE EN ADMIN)
+            # ------------------------------------------------------------------
+            st.divider()
+            with st.expander("📱 Generador de Códigos QR por Sucursal (afiches listos para imprimir)"):
+                if qrcode is None:
+                    st.warning("Para activar el generador de QR agrega `qrcode` en tu archivo `requirements.txt` y reinicia la app.")
+                else:
+                    url_default = st.secrets.get("APP_URL", "https://piloto-sancamilo.streamlit.app")
+                    url_app = st.text_input(
+                        "URL pública de tu portal",
+                        value=url_default,
+                        help="Pega aquí la dirección web exacta de tu aplicación en Streamlit Cloud.",
+                        key="qr_url_base",
+                    )
+                    incluir_pin_qr = st.checkbox(
+                        "Incluir el PIN de la sucursal impreso en el afiche",
+                        value=False,
+                        key="qr_incluir_pin",
+                    )
+
+                    col_qr1, col_qr2 = st.columns([1.15, 1])
+                    with col_qr1:
+                        suc_qr = st.selectbox(
+                            "Selecciona una sucursal para previsualizar",
+                            list(SUCURSALES.keys()),
+                            key="qr_suc_sel",
+                        )
+                        png_afiche, url_suc = generar_afiche_qr(
+                            nombre_sucursal=suc_qr,
+                            url_base=url_app,
+                            pin_sucursal=SUCURSALES[suc_qr]["pin"],
+                            incluir_pin=incluir_pin_qr,
+                        )
+                        st.caption("Enlace directo que abrirá el QR:")
+                        st.code(url_suc, language=None)
+
+                        nombre_limpio = re.sub(r"[^A-Za-z0-9_-]+", "_", suc_qr).strip("_")
+                        st.download_button(
+                            label=f"⬇️ Descargar afiche QR ({suc_qr})",
+                            data=png_afiche,
+                            file_name=f"QR_{nombre_limpio}.png",
+                            mime="image/png",
+                            type="primary",
+                            use_container_width=True,
+                        )
+
+                        zip_qrs = generar_zip_qrs(url_app, incluir_pin=incluir_pin_qr)
+                        st.download_button(
+                            label="📦 Descargar las 9 sucursales juntas (.zip)",
+                            data=zip_qrs,
+                            file_name="Afiches_QR_SanCamilo.zip",
+                            mime="application/zip",
+                            use_container_width=True,
+                        )
+                    with col_qr2:
+                        st.image(png_afiche, caption=f"Vista previa · {suc_qr}", width=320)
         else:
             st.error("PIN de administración incorrecto.")
     else:
-        mostrar_aviso_sancamilo("Ingresa el PIN de administración para visualizar KPIs de SLA, gráficos y exportar reportes a Excel.")
+        mostrar_aviso_sancamilo("Ingresa el PIN de administración para visualizar KPIs de SLA, alertas de atraso, códigos QR y reportes Excel.")
 
 st.markdown(
     '<div class="sc-footer">San Camilo · Desde 1884 · Portal de Gestión de Mantención y Logística</div>',
